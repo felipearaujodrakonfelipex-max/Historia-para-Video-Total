@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Static integration checks only; this does not execute Android MediaCodec/TTS."""
+from pathlib import Path
+import json, sys
+root = Path(__file__).resolve().parents[1]
+checks = []
+def check(name, ok, detail):
+    checks.append((name, bool(ok), detail))
+
+app = (root/'app.js').read_text()
+worker = (root/'android/app/src/main/java/org/historiavideototal/VideoRenderWorker.kt').read_text()
+audio = (root/'android/app/src/main/java/org/historiavideototal/AudioPipeline.kt').read_text()
+main = (root/'android/app/src/main/java/org/historiavideototal/MainActivity.kt').read_text()
+timeline = (root/'android/app/src/main/java/org/historiavideototal/EpisodeTimeline.kt').read_text()
+manifest = (root/'android/app/src/main/AndroidManifest.xml').read_text()
+workflow = (root/'.github/workflows/android-apk.yml').read_text()
+cloud_doc = (root/'ANDROID-CLOUD-BUILD.md').read_text()
+story_parser = (root/'story-parser.js').read_text()
+fixture = json.loads((root/'test-fixtures/audio-two-scene-episode.json').read_text())
+
+check('Interface chama ponte Android', 'AndroidVideo.startEpisode' in app and 'getStatus(workId)' in app, 'start/status bridge')
+check('H.264 e MediaMuxer no worker', 'MIMETYPE_VIDEO_AVC' in worker and 'MediaMuxer' in worker, 'native video encoding')
+check('TTS local e AAC no pipeline', 'TextToSpeech' in audio and 'MIME_AAC' in audio and 'MediaCodec' in audio, 'speech + AAC encoder')
+check('Mux de áudio e vídeo', 'muxAudioVideo' in audio and 'copySamples(video' in audio and 'copySamples(audio' in audio, 'two-track mux')
+check('Validação estrita de faixas finais', 'MediaExtractor' in worker and 'MediaFormat.MIMETYPE_VIDEO_AVC' in worker and 'audio/mp4a-latm' in worker and 'differenceMs > 1000L' in worker, 'exact H.264/AAC MIME, readable samples and duration tolerance')
+check('Timeline compartilhada', 'EpisodeTimeline.build' in worker and 'EpisodeTimeline.build' in audio, 'common scene timing')
+check('Recuperação por etapas validadas', 'episode-work/$id' in worker and 'video-complete' in worker and 'audio-complete' in worker and 'containsTrack' in worker, 'reuses completed video/audio stages after worker process restart; not per-scene resume')
+check('Parser automático de roteiro', 'HVTStoryParser.parse' in app and 'dialogues.push' in story_parser and 'narration' in story_parser, 'speaker-colon lines become dialogue; remaining lines become narration')
+check('Movimento procedural multi-personagem', 'drawAnimatedCharacter' in worker and 'drawLine' in worker and 'characters.length().coerceAtMost(3)' in worker, 'simple procedural body motion for up to three cast members')
+check('Exportação MediaStore', 'MediaStore.Video.Media' in worker and 'publishToGallery' in worker, 'gallery export')
+check('História teste tem duas cenas e dois personagens', len(fixture.get('scenes', [])) >= 2 and len(fixture.get('characters', [])) >= 2, 'fixture structure')
+check('Permissão de serviço foreground', 'FOREGROUND_SERVICE' in manifest, 'foreground render service')
+check('Workflow de compilação na nuvem', "gradle-version: '8.11.1'" in workflow and 'assembleDebug' in workflow and 'upload-artifact@v4' in workflow, 'provisions Gradle and publishes APK artifact')
+check('Provisionamento Android SDK', 'platforms;android-35' in workflow and 'build-tools;35.0.0' in workflow, 'installs pinned Android SDK packages')
+check('Documentação para compilar sem PC', 'GitHub Actions' in cloud_doc and 'Run workflow' in cloud_doc, 'phone-friendly cloud build instructions')
+
+failed = 0
+for name, ok, detail in checks:
+    print(('PASS' if ok else 'FAIL') + ' | ' + name + ' | ' + detail)
+    failed += not ok
+print(f'\n{len(checks)-failed}/{len(checks)} verificações estáticas passaram.')
+print('ATENÇÃO: nenhuma destas verificações compila ou executa MediaCodec, MediaMuxer ou TextToSpeech no Android.')
+sys.exit(1 if failed else 0)

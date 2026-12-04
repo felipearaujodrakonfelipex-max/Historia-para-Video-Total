@@ -1,0 +1,52 @@
+{
+  "format": "historia-video-total-project",
+  "version": 2,
+  "story": "Teste de episódio com dois personagens e narração.",
+  "title": "Teste de áudio e vídeo - duas cenas",
+  "secondsPerScene": 8,
+  "height": 480,
+  "captions": true,
+  "characters": [
+    {
+      "name": "Lia",
+      "color": "#e78bcb",
+      "voice": ""
+    },
+    {
+      "name": "Noah",
+      "color": "#69a9e8",
+      "voice": ""
+    }
+  ],
+  "scenes": [
+    {
+      "title": "Encontro",
+      "text": "Lia encontra Noah na entrada da cidade.",
+      "dialogues": [
+        {
+          "character": "Lia",
+          "text": "Noah, finalmente encontrei você!",
+          "startMs": 500
+        },
+        {
+          "character": "Noah",
+          "text": "Lia! Pensei que você não viria.",
+          "startMs": 3800
+        }
+      ],
+      "narration": "Ao amanhecer, Lia encontra Noah na entrada da cidade."
+    },
+    {
+      "title": "A jornada",
+      "text": "Os dois partem juntos em direção ao horizonte.",
+      "dialogues": [
+        {
+          "character": "Lia",
+          "text": "Nossa aventura começa agora.",
+          "startMs": 400
+        }
+      ],
+      "narration": "Juntos, eles seguem rumo a uma nova aventura."
+    }
+  ]
+}

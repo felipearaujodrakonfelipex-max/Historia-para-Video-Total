@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101522">
+<meta name="description" content="Estúdio local para transformar histórias em cenas e vídeos.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+<title>História para Vídeo Total</title>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><div class="brandmark">▶</div><div><strong>História para Vídeo Total</strong><small>ESTÚDIO LOCAL</small></div></div>
+  <span class="local-pill"><i></i> Processamento local</span>
+</header>
+<main>
+  <section class="hero">
+    <div><p class="eyebrow">SEU UNIVERSO, SEU EPISÓDIO</p><h1>Transforme sua história<br><span>em cenas.</span></h1>
+    <p class="sub">Escreva, organize personagens, visualize o storyboard e renderize um vídeo diretamente no navegador.</p><div class="project-actions"><button class="btn secondary" id="newProject">Novo projeto</button><button class="btn secondary" id="exportProject">Exportar projeto</button><label class="import-label btn secondary" for="importProject">Importar projeto</label><input id="importProject" type="file" accept="application/json" hidden></div><p class="save-status" id="saveStatus">Projeto salvo neste aparelho automaticamente</p></div>
+    <div class="hero-art" aria-hidden="true"><div class="orb orb1"></div><div class="orb orb2"></div><div class="play">▶</div><div class="artline"></div></div>
+  </section>
+
+  <nav class="tabs" aria-label="Seções">
+    <button class="tab active" data-tab="story">01 · História</button>
+    <button class="tab" data-tab="cast">02 · Personagens</button>
+    <button class="tab" data-tab="studio">03 · Estúdio</button>
+  </nav>
+
+  <section class="panel active" id="story">
+    <div class="section-head"><div><p class="eyebrow">ROTEIRO</p><h2>Sua história</h2></div><span class="step">PASSO 1 DE 3</span></div>
+    <label for="storyText">Cole ou escreva sua história</label>
+    <textarea id="storyText" rows="9" placeholder="Era uma vez... Escreva sua história completa aqui. Separe os parágrafos para ajudar na divisão das cenas."></textarea>
+    <div class="toolbar"><span id="wordCount">0 palavras</span><button class="btn primary" id="makeScenes">Organizar em cenas <b>→</b></button></div>
+    <div class="hint">Dica: cada parágrafo será transformado em uma cena. Histórias longas podem ser processadas em partes.</div>
+    <div id="sceneList" class="scene-list"></div>
+    <div class="scene-editor" id="sceneEditor" hidden>
+      <div class="editor-head"><strong>Editar cena selecionada</strong><span id="editSceneNumber"></span></div>
+      <label for="editSceneText">Texto da cena</label>
+      <textarea id="editSceneText" rows="4" placeholder="Texto desta cena..."></textarea>
+      <div class="editor-actions"><button class="btn secondary" id="deleteScene">Excluir cena</button><button class="btn primary" id="saveScene">Salvar cena</button></div>
+    </div>
+    <div class="timeline-wrap"><div class="timeline-head"><strong>Linha do tempo</strong><span id="timelineInfo">Nenhuma cena</span></div><div id="timeline" class="timeline"></div></div>
+  </section>
+
+  <section class="panel" id="cast">
+    <div class="section-head"><div><p class="eyebrow">ELENCO</p><h2>Personagens</h2></div><span class="step">PASSO 2 DE 3</span></div>
+    <div class="character-form">
+      <div class="avatar-preview" id="avatarPreview">?</div>
+      <div class="fields">
+        <label for="charName">Nome do personagem</label><input id="charName" maxlength="32" placeholder="Ex.: Felipe">
+        <label for="charRole">Descrição visual e personalidade</label><input id="charRole" maxlength="180" placeholder="Ex.: jovem de cabelo escuro, corajoso">
+        <div class="inline-fields"><div><label for="charColor">Cor do personagem</label><input type="color" id="charColor" value="#7c8cff"></div><div><label for="charVoice">Voz do personagem</label><select id="charVoice"><option value="">Padrão do aparelho</option></select></div></div>
+        <button class="btn primary" id="addCharacter">Adicionar personagem +</button>
+      </div>
+    </div>
+    <div id="characterList" class="character-list"></div>
+    <p class="hint">No APK, as vozes usam o mecanismo TTS local do Android. Linhas “Nome: fala” identificam automaticamente personagens e falas; vozes diferentes dependem das vozes pt-BR instaladas.</p>
+  </section>
+
+  <section class="panel" id="studio">
+    <div class="section-head"><div><p class="eyebrow">PRODUÇÃO</p><h2>Estúdio de vídeo</h2></div><span class="step">PASSO 3 DE 3</span></div>
+    <div class="studio-grid">
+      <div class="preview-wrap">
+        <div class="preview" id="preview">
+          <div class="preview-scene" id="previewScene"><div class="scene-character" id="sceneCharacter">H</div><div class="preview-copy"><small id="previewLabel">CENA 01</small><h3 id="previewTitle">Seu episódio começa aqui</h3><p id="previewSubtitle">Organize sua história para visualizar as cenas.</p></div></div>
+        </div>
+        <div class="preview-controls"><button class="icon-btn" id="prevScene" aria-label="Cena anterior">‹</button><span id="scenePosition">0 / 0</span><button class="icon-btn" id="nextScene" aria-label="Próxima cena">›</button></div>
+      </div>
+      <div class="settings">
+        <label for="sceneSeconds">Duração por cena</label><select id="sceneSeconds"><option value="5">5 segundos</option><option value="8" selected>8 segundos</option><option value="12">12 segundos</option><option value="15">15 segundos</option></select>
+        <label for="videoQuality">Formato do vídeo</label><select id="videoQuality"><option value="720">HD · 1280 × 720</option><option value="480" selected>Economia · 854 × 480</option></select>
+        <label for="episodeTitle">Título do episódio</label><input id="episodeTitle" maxlength="70" placeholder="Meu episódio">
+        <div class="checkline"><input type="checkbox" id="burnCaptions" checked><label for="burnCaptions">Exibir legendas no vídeo</label></div>
+        <button class="btn primary full" id="renderVideo">Renderizar vídeo <span>▶</span></button>
+        <button class="btn secondary full" id="readStory">Ouvir texto em voz alta</button>
+        <p class="hint">A renderização usa o navegador. Mantenha esta página aberta durante a exportação.</p>
+      </div>
+    </div>
+    <div class="progress-area" id="progressArea" hidden><div class="progress-top"><strong id="progressText">Preparando...</strong><span id="progressPercent">0%</span></div><div class="progress-track"><div id="progressBar"></div></div></div>
+    <div id="exportResult" class="export-result" hidden></div>
+    <div class="notice"><strong>Motor nativo Android (desenvolvimento):</strong> o código integra H.264, TTS local, AAC, MediaMuxer e MediaStore. A geração real do MP4 precisa ser validada após compilar e executar o APK em um aparelho Android. A versão navegador exporta WebM e não incorpora a mixagem nativa.</div>
+  </section>
+</main>
+<footer><span>História para Vídeo Total · Projeto comunitário</span><span>Offline após o primeiro carregamento</span></footer>
+<script src="story-parser.js"></script>
+<script src="app.js"></script>
+</body></html>

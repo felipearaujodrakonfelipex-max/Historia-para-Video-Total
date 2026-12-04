@@ -1,0 +1,306 @@
+package org.historiavideototal
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaExtractor
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Local Android TTS -> PCM timeline -> AAC. No network/API dependency is used. */
+internal class AudioPipeline(private val context: Context) {
+    companion object {
+        private const val SAMPLE_RATE = 44100
+        private const val CHANNELS = 1
+        private const val BYTES_PER_SAMPLE = 2
+        private const val MIME_AAC = "audio/mp4a-latm"
+    }
+
+    data class Speech(val text: String, val startMs: Long, val voiceName: String?, val rate: Float = 1f, val volume: Float = 1f)
+
+    fun render(payload: org.json.JSONObject, durationMs: Long, output: File) {
+        val tts = createTts()
+        val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val timings = EpisodeTimeline.build(payload.optJSONArray("scenes") ?: org.json.JSONArray(), payload.optInt("secondsPerScene", 8))
+            val speeches = collectSpeech(payload, timings, durationMs)
+            val pcmBytes = (durationMs.coerceAtLeast(1000L) * SAMPLE_RATE / 1000L * BYTES_PER_SAMPLE)
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val memoryInfo = android.app.ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
+            val safeBudget = minOf(Runtime.getRuntime().maxMemory() / 3L, memoryInfo.availMem / 4L)
+            if (pcmBytes > safeBudget || pcmBytes > Int.MAX_VALUE.toLong()) {
+                throw IllegalStateException("A timeline de áudio deste episódio excede a memória livre segura do aparelho. Divida o episódio em partes menores para esta versão do motor.")
+            }
+            val wavs = synthesize(tts, speeches, temp)
+            val pcm = ByteArray(pcmBytes.toInt())
+            for ((speech, wav) in speeches.zip(wavs)) {
+                val samples = readPcmWav(wav)
+                val offset = (speech.startMs.coerceAtLeast(0L) * SAMPLE_RATE / 1000L * BYTES_PER_SAMPLE).toInt().coerceIn(0, pcm.size)
+                val count = minOf(samples.size, pcm.size - offset)
+                if (count > 0) {
+                    // Mix safely with any earlier speech; saturate signed 16-bit PCM.
+                    var i = 0
+                    while (i + 1 < count) {
+                        val old = ((pcm[offset+i+1].toInt() shl 8) or (pcm[offset+i].toInt() and 0xff)).toShort().toInt()
+                        val add = ((samples[i+1].toInt() shl 8) or (samples[i].toInt() and 0xff)).toShort().toInt()
+                        val mixed = (old + (add * speech.volume.coerceIn(0f, 1f))).toInt().coerceIn(-32768, 32767)
+                        pcm[offset+i] = mixed.toByte(); pcm[offset+i+1] = (mixed shr 8).toByte(); i += 2
+                    }
+                }
+            }
+            encodeAac(pcm, output)
+        } finally {
+            try { tts.stop(); tts.shutdown() } catch (_: Exception) {}
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun createTts(): TextToSpeech {
+        val latch = CountDownLatch(1)
+        var engine: TextToSpeech? = null
+        var status = TextToSpeech.ERROR
+        engine = TextToSpeech(context) { result -> status = result; latch.countDown() }
+        if (!latch.await(30, TimeUnit.SECONDS) || status != TextToSpeech.SUCCESS) {
+            engine?.shutdown(); throw IllegalStateException("Síntese de voz Android não ficou disponível. Verifique se há um mecanismo TTS instalado.")
+        }
+        val ready = engine ?: throw IllegalStateException("Mecanismo TTS indisponível")
+        val languageStatus = ready.setLanguage(Locale("pt", "BR"))
+        if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+            ready.shutdown()
+            throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
+        }
+        ready.setSpeechRate(1f)
+        return ready
+    }
+
+    private fun collectSpeech(payload: org.json.JSONObject, timings: List<EpisodeTimeline.SceneTiming>, durationMs: Long): List<Speech> {
+        val result = mutableListOf<Speech>()
+        val scenes = payload.optJSONArray("scenes") ?: org.json.JSONArray()
+        val chars = payload.optJSONArray("characters") ?: org.json.JSONArray()
+        for (i in 0 until scenes.length()) {
+            val scene = scenes.optJSONObject(i) ?: continue
+            val base = timings.getOrNull(i)?.startMs ?: 0L
+            val dialogues = scene.optJSONArray("dialogues")
+            if (dialogues != null && dialogues.length() > 0) {
+                for (j in 0 until dialogues.length()) {
+                    val d = dialogues.optJSONObject(j) ?: continue
+                    val text = d.optString("text").trim()
+                    if (text.isBlank()) continue
+                    val characterName = d.optString("character")
+                    val voice = findCharacterVoice(chars, characterName)
+                    result += Speech(text, base + d.optLong("startMs", 0L).coerceAtLeast(0L), voice,
+                        d.optDouble("rate", 1.0).toFloat(), d.optDouble("volume", 1.0).toFloat())
+                }
+                val narration = scene.optString("narration", "").trim()
+                if (narration.isNotBlank()) {
+                    val lastDialogueEnd = (0 until dialogues.length()).mapNotNull { dialogues.optJSONObject(it) }
+                        .maxOfOrNull { it.optLong("startMs", 0L).coerceAtLeast(0L) + EpisodeTimeline.estimateMs(it.optString("text")) } ?: 0L
+                    result += Speech(narration, base + lastDialogueEnd + 250L, null)
+                }
+            } else {
+                val narration = scene.optString("narration", scene.optString("text", "")).trim()
+                if (narration.isNotBlank()) result += Speech(narration, base, null)
+            }
+        }
+        val narration = payload.optJSONArray("narration")
+        if (narration != null) for (i in 0 until narration.length()) {
+            val item = narration.optJSONObject(i) ?: continue
+            val text = item.optString("text").trim()
+            if (text.isNotBlank()) result += Speech(text, item.optLong("startMs", 0L).coerceAtLeast(0L), item.optString("voiceName").ifBlank { null },
+                item.optDouble("rate", 1.0).toFloat(), item.optDouble("volume", 1.0).toFloat())
+        }
+        return result.sortedBy { it.startMs }.filter { it.startMs < durationMs }
+    }
+
+    private fun findCharacterVoice(chars: org.json.JSONArray, name: String): String? {
+        for (i in 0 until chars.length()) {
+            val c = chars.optJSONObject(i) ?: continue
+            if (c.optString("name").equals(name, true)) return c.optString("voice").ifBlank { null }
+        }
+        return null
+    }
+
+    private fun synthesize(tts: TextToSpeech, speeches: List<Speech>, dir: File): List<File> {
+        val files = mutableListOf<File>()
+        for ((i, speech) in speeches.withIndex()) {
+            val file = File(dir, "speech-$i.wav")
+            val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }.orEmpty()
+            val voiceName = speech.voiceName
+            val selectedVoice = if (!voiceName.isNullOrBlank()) {
+                availablePtVoices.firstOrNull { it.name.equals(voiceName, true) || it.name.contains(voiceName, true) }
+            } else null
+            // If a saved voice disappeared after an Android TTS update, choose a stable local fallback.
+            val fallbackVoice = if (availablePtVoices.isNotEmpty()) availablePtVoices[(i % availablePtVoices.size)] else null
+            (selectedVoice ?: fallbackVoice)?.let { tts.voice = it }
+            tts.setSpeechRate(speech.rate.coerceIn(0.5f, 2f))
+            val latch = CountDownLatch(1)
+            var failed = false
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String) {}
+                override fun onDone(id: String) { latch.countDown() }
+                @Deprecated("Deprecated in Android") override fun onError(id: String) { failed = true; latch.countDown() }
+                override fun onError(id: String, errorCode: Int) { failed = true; latch.countDown() }
+            })
+            val params = android.os.Bundle()
+            if (tts.synthesizeToFile(speech.text, params, file, "hvt-$i") != TextToSpeech.SUCCESS) {
+                throw IllegalStateException("Não foi possível iniciar a síntese da fala ${i + 1}")
+            }
+            if (!latch.await(60, TimeUnit.SECONDS) || failed || !file.exists() || file.length() < 44L) {
+                throw IllegalStateException("Falha ao gerar a fala ${i + 1} com a voz instalada")
+            }
+            files += file
+        }
+        return files
+    }
+
+    /** Reads little-endian PCM16 WAV data chunk (skips arbitrary RIFF chunks). */
+    private fun readPcmWav(file: File): ByteArray {
+        val bytes = FileInputStream(file).use { it.readBytes() }
+        if (bytes.size < 44 || String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") throw IllegalStateException("WAV TTS inválido")
+        var pos = 12; var sampleRate = 0; var channels = 0; var bits = 0; var dataStart = -1; var dataSize = 0
+        while (pos + 8 <= bytes.size) {
+            val id = String(bytes, pos, 4)
+            val size = (bytes[pos+4].toInt() and 255) or ((bytes[pos+5].toInt() and 255) shl 8) or ((bytes[pos+6].toInt() and 255) shl 16) or ((bytes[pos+7].toInt() and 255) shl 24)
+            val start = pos + 8
+            if (id == "fmt " && size >= 16 && start + 16 <= bytes.size) {
+                val encoding = (bytes[start].toInt() and 255) or ((bytes[start+1].toInt() and 255) shl 8)
+                channels = (bytes[start+2].toInt() and 255) or ((bytes[start+3].toInt() and 255) shl 8)
+                sampleRate = (bytes[start+4].toInt() and 255) or ((bytes[start+5].toInt() and 255) shl 8) or ((bytes[start+6].toInt() and 255) shl 16) or ((bytes[start+7].toInt() and 255) shl 24)
+                bits = (bytes[start+14].toInt() and 255) or ((bytes[start+15].toInt() and 255) shl 8)
+                if (encoding != 1) throw IllegalStateException("Formato TTS não é PCM linear")
+            }
+            if (id == "data") { dataStart = start; dataSize = size; break }
+            pos = start + size + (size and 1)
+        }
+        if (dataStart < 0 || sampleRate <= 0 || channels <= 0 || bits != 16) throw IllegalStateException("WAV TTS precisa ser PCM de 16 bits")
+        val frames = minOf(dataSize, bytes.size - dataStart) / (channels * 2)
+        if (frames <= 0) return ByteArray(0)
+        val mono = ShortArray(frames)
+        for (f in 0 until frames) {
+            var sum = 0
+            for (ch in 0 until channels) {
+                val at = dataStart + (f * channels + ch) * 2
+                sum += (((bytes[at+1].toInt() shl 8) or (bytes[at].toInt() and 255)).toShort()).toInt()
+            }
+            mono[f] = (sum / channels).toShort()
+        }
+        val outFrames = (frames.toLong() * SAMPLE_RATE / sampleRate).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val out = ByteArray(outFrames * 2)
+        for (i in 0 until outFrames) {
+            val source = i.toDouble() * sampleRate / SAMPLE_RATE
+            val left = source.toInt().coerceIn(0, frames - 1); val right = minOf(left + 1, frames - 1)
+            val fraction = source - left
+            val value = (mono[left] * (1.0 - fraction) + mono[right] * fraction).toInt().coerceIn(-32768, 32767)
+            out[i*2] = value.toByte(); out[i*2+1] = (value shr 8).toByte()
+        }
+        return out
+    }
+
+    private fun encodeAac(pcm: ByteArray, output: File) {
+        val format = MediaFormat.createAudioFormat(MIME_AAC, SAMPLE_RATE, CHANNELS).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 96000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+        val codec = MediaCodec.createEncoderByType(MIME_AAC)
+        var muxer: MediaMuxer? = null
+        var started = false
+        var track = -1
+        var inputOffset = 0
+        var inputEos = false
+        var outputEos = false
+        var ptsUs = 0L
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val info = MediaCodec.BufferInfo()
+            while (!outputEos) {
+                if (!inputEos) {
+                    val inIndex = codec.dequeueInputBuffer(10000)
+                    if (inIndex >= 0) {
+                        val buffer = codec.getInputBuffer(inIndex)!!
+                        buffer.clear()
+                        val remaining = pcm.size - inputOffset
+                        if (remaining <= 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            val count = minOf(buffer.remaining(), remaining)
+                            buffer.put(pcm, inputOffset, count)
+                            val frames = count / (CHANNELS * BYTES_PER_SAMPLE)
+                            codec.queueInputBuffer(inIndex, 0, count, ptsUs, 0)
+                            inputOffset += count
+                            ptsUs += frames * 1_000_000L / SAMPLE_RATE
+                        }
+                    }
+                }
+                val outIndex = codec.dequeueOutputBuffer(info, 10000)
+                when {
+                    outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start(); started = true }
+                    outIndex >= 0 -> {
+                        val buffer = codec.getOutputBuffer(outIndex)
+                        if (buffer != null && info.size > 0 && started && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            buffer.position(info.offset); buffer.limit(info.offset + info.size); muxer.writeSampleData(track, buffer, info)
+                        }
+                        outputEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        codec.releaseOutputBuffer(outIndex, false)
+                    }
+                }
+            }
+        } finally {
+            try { codec.stop() } catch (_: Exception) {}
+            codec.release()
+            try { if (started) muxer?.stop() } catch (_: Exception) {}
+            muxer?.release()
+        }
+        if (!output.exists() || output.length() < 256L || !started) throw IllegalStateException("Não foi possível gerar a faixa AAC")
+    }
+
+    fun muxAudioVideo(videoFile: File, audioFile: File, outputFile: File) {
+        val video = MediaExtractor(); val audio = MediaExtractor()
+        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var started = false
+        try {
+            video.setDataSource(videoFile.absolutePath); audio.setDataSource(audioFile.absolutePath)
+            var videoTrack = -1; var audioTrack = -1
+            for (i in 0 until video.trackCount) {
+                val f = video.getTrackFormat(i)
+                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("video/")) { video.selectTrack(i); videoTrack = muxer.addTrack(f); break }
+            }
+            for (i in 0 until audio.trackCount) {
+                val f = audio.getTrackFormat(i)
+                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) { audio.selectTrack(i); audioTrack = muxer.addTrack(f); break }
+            }
+            if (videoTrack < 0 || audioTrack < 0) throw IllegalStateException("Faixa H.264 ou AAC ausente antes da união")
+            muxer.start(); started = true
+            copySamples(video, muxer, videoTrack)
+            copySamples(audio, muxer, audioTrack)
+        } finally {
+            try { if (started) muxer.stop() } catch (_: Exception) {}
+            muxer.release(); video.release(); audio.release()
+        }
+        if (!outputFile.exists() || outputFile.length() < 2048L) throw IllegalStateException("MP4 final inválido")
+    }
+
+    private fun copySamples(extractor: MediaExtractor, muxer: MediaMuxer, track: Int) {
+        val buffer = ByteBuffer.allocate(1024 * 1024)
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            info.set(0, size, extractor.sampleTime.coerceAtLeast(0L), extractor.sampleFlags)
+            muxer.writeSampleData(track, buffer, info)
+            extractor.advance()
+        }
+    }
+}
