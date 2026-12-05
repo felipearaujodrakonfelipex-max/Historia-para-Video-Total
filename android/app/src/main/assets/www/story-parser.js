@@ -56,10 +56,6 @@
           cursor += durationMs + 250;
         }
       }
-      const lowerChunk = chunk.toLocaleLowerCase('pt-BR');
-      for (const character of existing) {
-        if (character && character.name && lowerChunk.includes(String(character.name).toLocaleLowerCase('pt-BR'))) addCharacter(character.name, character);
-      }
       return { text: chunk, title: 'Cena ' + String(sceneIndex + 1).padStart(2, '0'), segments, dialogues,
         narration: narrationLines.join(' ').trim(), durationMs: Math.max(cursor, 1000) };
     });
