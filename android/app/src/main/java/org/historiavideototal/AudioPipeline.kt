@@ -26,26 +26,32 @@ internal class AudioPipeline(private val context: Context) {
 
     data class Speech(val text: String, val startMs: Long, val voiceName: String?, val rate: Float = 1f, val volume: Float = 1f)
 
+    /** Check memory before spending time rendering video for an episode whose PCM cannot fit. */
+    fun validateMemoryBudget(durationMs: Long): Long {
+        val pcmBytes = try {
+            val duration = durationMs.coerceAtLeast(1000L)
+            val sampleCount = Math.multiplyExact(duration, SAMPLE_RATE.toLong()) / 1000L
+            Math.multiplyExact(sampleCount, BYTES_PER_SAMPLE.toLong())
+        } catch (_: ArithmeticException) {
+            throw IllegalStateException("A duração do episódio é grande demais para calcular a timeline de áudio.")
+        }
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memoryInfo = android.app.ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
+        val safeBudget = minOf(Runtime.getRuntime().maxMemory() / 3L, memoryInfo.availMem / 4L)
+        if (pcmBytes > safeBudget || pcmBytes > Int.MAX_VALUE.toLong()) {
+            throw IllegalStateException("A timeline de áudio deste episódio excede a memória livre segura do aparelho. Divida o episódio em partes menores para esta versão do motor.")
+        }
+        return pcmBytes
+    }
+
     fun render(payload: org.json.JSONObject, durationMs: Long, output: File, presentationOffsetUs: Long = 0L) {
+        val pcmBytes = validateMemoryBudget(durationMs)
         val tts = createTts()
         val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}")
         try {
             if (!temp.exists() && !temp.mkdirs()) throw IllegalStateException("Não foi possível preparar os arquivos temporários do áudio.")
             val timings = EpisodeTimeline.build(payload.optJSONArray("scenes") ?: org.json.JSONArray(), payload.optInt("secondsPerScene", 8))
             val speeches = collectSpeech(payload, timings, durationMs)
-            val pcmBytes = try {
-                val duration = durationMs.coerceAtLeast(1000L)
-                val sampleCount = Math.multiplyExact(duration, SAMPLE_RATE.toLong()) / 1000L
-                Math.multiplyExact(sampleCount, BYTES_PER_SAMPLE.toLong())
-            } catch (_: ArithmeticException) {
-                throw IllegalStateException("A duração do episódio é grande demais para calcular a timeline de áudio.")
-            }
-            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            val memoryInfo = android.app.ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
-            val safeBudget = minOf(Runtime.getRuntime().maxMemory() / 3L, memoryInfo.availMem / 4L)
-            if (pcmBytes > safeBudget || pcmBytes > Int.MAX_VALUE.toLong()) {
-                throw IllegalStateException("A timeline de áudio deste episódio excede a memória livre segura do aparelho. Divida o episódio em partes menores para esta versão do motor.")
-            }
             val wavs = synthesize(tts, speeches, temp)
             val pcm = ByteArray(pcmBytes.toInt())
             for ((speech, wav) in wavs) {
