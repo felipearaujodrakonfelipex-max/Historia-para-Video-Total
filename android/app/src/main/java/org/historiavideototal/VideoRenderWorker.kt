@@ -414,7 +414,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             // Confirm each declared track contains at least one readable encoded sample.
             for (track in intArrayOf(videoTrack, audioTrack)) {
                 extractor.selectTrack(track)
-                val sample = ByteBuffer.allocate(1024 * 1024)
+                val sample = ByteBuffer.allocate(4 * 1024 * 1024)
                 if (extractor.readSampleData(sample, 0) <= 0) {
                     throw IllegalStateException("Uma das faixas do MP4 não contém amostras reproduzíveis")
                 }
