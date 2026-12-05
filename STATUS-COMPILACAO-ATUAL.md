@@ -1,45 +1,31 @@
-# História para Vídeo Total 2.0 — Estado da primeira compilação
+# História para Vídeo Total 2.0 — estado da compilação
 
-Data: 2026-12-04
+Atualizado em 2026-12-05.
 
-## Resultado desta sessão
+## Repositório
 
-**Nenhuma compilação Android remota foi iniciada. Nenhum APK foi gerado.**
+- Branch: `main`
+- Workflow: `.github/workflows/android-apk.yml`
+- Build: Android Gradle Plugin 8.9.1, Kotlin 2.1.10, Gradle 8.11.1, JDK 17, Android SDK Platform 35 e Build Tools 35.0.0.
+- Min SDK: 26. Target SDK: 35.
+- APK esperado: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-O projeto não contém um remote Git configurado e esta sessão não possui uma conexão GitHub autorizada para acessar o repositório do usuário, enviar commits ou acionar GitHub Actions. O workflow foi revisado e reforçado, mas não foi executado no GitHub.
+## O que o workflow faz
 
-## Revisões concluídas
+1. Faz checkout do commit.
+2. Configura JDK 17 e Gradle 8.11.1.
+3. Instala Android SDK Platform 35 e Build Tools 35.0.0.
+4. Executa verificações JavaScript, parser, validação estrutural e timeline Kotlin.
+5. Gera o Gradle Wrapper no runner e compila `:app:assembleDebug`.
+6. Verifica assinatura, metadados do APK e classes nativas.
+7. Publica o APK e os logs como artefatos.
 
-- AGP: 8.9.1.
-- Kotlin Android plugin: 2.1.10.
-- Gradle pretendido: 8.11.1.
-- JDK do runner: Temurin 17.
-- compileSdk/targetSdk: 35.
-- minSdk: 26.
-- Android Build Tools: 35.0.0.
-- Assinatura: debug automática do Android Gradle Plugin.
-- Workflow: `.github/workflows/android-apk.yml`.
-- O workflow instala o Android SDK, provisiona Gradle, gera o Gradle Wrapper oficial no runner, compila `:app:assembleDebug`, verifica assinatura, inspeciona o DEX e os assets, calcula SHA-256 e publica artefatos.
-- Os logs da geração do Wrapper e da compilação são publicados mesmo em caso de falha.
+## Estado atual
 
-## Estado do Gradle Wrapper no ZIP
+A execução mais recente deve ser consultada em [GitHub Actions](https://github.com/felipearaujodrakonfelipex-max/Historia-para-Video-Total/actions). Não use um resultado de commit anterior para afirmar que o commit atual foi compilado.
 
-O arquivo `gradle-wrapper.properties` está presente, mas os scripts `gradlew`, `gradlew.bat` e o binário `gradle-wrapper.jar` não estão versionados neste pacote. O workflow os gera no runner a partir do Gradle 8.11.1 provisionado. Portanto, o ZIP por si só ainda não é um projeto compilável offline via `./gradlew`.
+Se a execução mais recente estiver em andamento ou falhar, o APK atualizado ainda não está comprovado. Se passar, baixe o artefato da própria execução e instale no aparelho para validar TTS, codecs e MediaStore.
 
-## Testes executados nesta sessão
+## Limite importante
 
-```text
-node tools/test_story_parser.js       PASS
-python3 tools/validate_project.py     PASS — 15/15 verificações estáticas
-bash tools/test_timeline_kotlin.sh    PASS
-YAML workflow                         PASS — parser YAML local
-bash tools/android_preflight.sh       BLOCKED — SDK Platform 35, Build Tools 35.0.0 e Gradle ausentes
-```
-
-O ambiente local possui Java 21 e Kotlin, mas não possui Gradle, Android SDK, ADB nem sdkmanager. A resolução DNS de `services.gradle.org` e `github.com` também não funcionou nesta sessão.
-
-## Próximo requisito externo
-
-Para executar a compilação real é necessário disponibilizar o projeto em um repositório GitHub e autorizar a conexão GitHub nesta conversa, ou executar manualmente o workflow pela conta do proprietário. O workflow remoto deve produzir um artefato `Historia-para-Video-Total-2.0-APK-debug-*` com `app-debug.apk`, `BUILD-REPORT.txt`, verificação da assinatura e inventário DEX.
-
-Uma compilação bem-sucedida ainda não valida a execução de TextToSpeech/MediaCodec/MediaMuxer no Galaxy A25. Isso exige instalar e executar o APK no aparelho.
+O repositório não versiona o binário `gradle-wrapper.jar`; o workflow gera o wrapper no runner. O APK debug usa assinatura de desenvolvimento automática. Não é uma versão de lançamento assinada comercialmente.
