@@ -39,7 +39,7 @@ assert(oneParagraph.scenes[0].segments[2].character === 'Naruto', 'última fala 
 
 const longSpeech = 'palavra '.repeat(1000);
 assert(parser.splitSpeechText(longSpeech).every(chunk => chunk.length <= 3500), 'falas longas devem ser divididas abaixo do limite seguro do TTS');
-assert(parser.splitSpeechText(longSpeech).join(' ').replace(/\\s+/g, ' ').trim() === longSpeech.trim(), 'dividir fala longa não pode perder palavras');
+assert(parser.splitSpeechText(longSpeech).join(' ').replace(/\s+/g, ' ').trim() === longSpeech.trim(), 'dividir fala longa não pode perder palavras');
 assert(parser.estimateSpeechMs(longSpeech) >= Math.ceil(1000 / 1.8 * 1000) + parser.splitSpeechText(longSpeech).length * 900, 'estimativa deve reservar tempo para cada bloco TTS');
 const empty = parser.parse('   ');
 assert(empty.scenes.length === 0, 'texto vazio não pode criar cena fantasma');
