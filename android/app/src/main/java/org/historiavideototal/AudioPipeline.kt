@@ -73,18 +73,34 @@ internal class AudioPipeline(private val context: Context) {
         val latch = CountDownLatch(1)
         var engine: TextToSpeech? = null
         var status = TextToSpeech.ERROR
-        engine = TextToSpeech(context) { result -> status = result; latch.countDown() }
-        if (!latch.await(30, TimeUnit.SECONDS) || status != TextToSpeech.SUCCESS) {
-            engine?.shutdown(); throw IllegalStateException("Síntese de voz Android não ficou disponível. Verifique se há um mecanismo TTS instalado.")
+        engine = TextToSpeech(context) { result ->
+            status = result
+            latch.countDown()
         }
+        val initialized = try {
+            latch.await(30, TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            try { engine?.shutdown() } catch (_: Exception) {}
+            Thread.currentThread().interrupt()
+            throw e
+        }
+        if (!initialized || status != TextToSpeech.SUCCESS) {
+            try { engine?.shutdown() } catch (_: Exception) {}
+            throw IllegalStateException("Síntese de voz Android não ficou disponível. Verifique se há um mecanismo TTS instalado.")
+        }
+
         val ready = engine ?: throw IllegalStateException("Mecanismo TTS indisponível")
-        val languageStatus = ready.setLanguage(Locale("pt", "BR"))
-        if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
-            ready.shutdown()
-            throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
+        try {
+            val languageStatus = ready.setLanguage(Locale("pt", "BR"))
+            if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
+            }
+            ready.setSpeechRate(1f)
+            return ready
+        } catch (e: Exception) {
+            try { ready.shutdown() } catch (_: Exception) {}
+            throw e
         }
-        ready.setSpeechRate(1f)
-        return ready
     }
 
     private fun collectSpeech(payload: org.json.JSONObject, timings: List<EpisodeTimeline.SceneTiming>, durationMs: Long): List<Speech> {
