@@ -10,6 +10,8 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.speech.tts.TextToSpeech
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -28,36 +30,94 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.settings.allowFileAccess = true
-        web.settings.allowContentAccess = true
+        web.settings.allowFileAccess = true // Required for the bundled android_asset entry point.
+        web.settings.allowFileAccessFromFileURLs = false
+        web.settings.allowUniversalAccessFromFileURLs = false
+        web.settings.allowContentAccess = false
         web.webChromeClient = WebChromeClient()
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            @Suppress("DEPRECATION")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                // Keep the JavaScript bridge confined to the bundled application pages.
+                return url?.startsWith(LOCAL_ASSET_BASE) != true
+            }
+        }
         web.addJavascriptInterface(NativeVideoBridge(this), "AndroidVideo")
         setContentView(web)
-        web.loadUrl("file:///android_asset/www/index.html")
+        web.loadUrl(LOCAL_ASSET_BASE + "index.html")
+    }
+
+    override fun onDestroy() {
+        if (::web.isInitialized) {
+            web.removeJavascriptInterface("AndroidVideo")
+            web.stopLoading()
+            web.loadUrl("about:blank")
+            web.destroy()
+        }
+        super.onDestroy()
     }
 
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    companion object {
+        private const val LOCAL_ASSET_BASE = "file:///android_asset/www/"
     }
 }
 
 class NativeVideoBridge(private val activity: Activity) {
+    companion object {
+        private const val MAX_PAYLOAD_BYTES = 24 * 1024 * 1024
+        private const val INPUT_DIRECTORY = "episode-input"
+    }
+
     @JavascriptInterface
     fun startEpisode(payload: String): String {
+        var inputFile: File? = null
         return try {
-            val input = workDataOf(VideoRenderWorker.KEY_PAYLOAD to payload)
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            require(bytes.isNotEmpty() && bytes.size <= MAX_PAYLOAD_BYTES) {
+                "O roteiro excede o limite seguro de 24 MB."
+            }
+            val parsed = JSONObject(payload)
+            require((parsed.optJSONArray("scenes")?.length() ?: 0) > 0) {
+                "O episódio não contém cenas para renderizar."
+            }
+
+            val directory = File(activity.applicationContext.filesDir, INPUT_DIRECTORY)
+            if (!directory.exists() && !directory.mkdirs()) {
+                throw IllegalStateException("Não foi possível preparar o armazenamento temporário do episódio.")
+            }
+            val id = UUID.randomUUID().toString()
+            val target = File(directory, "$id.json")
+            val temporary = File(directory, "$id.json.tmp")
+            try {
+                FileOutputStream(temporary).use { stream ->
+                    stream.write(bytes)
+                    stream.fd.sync()
+                }
+                if (!temporary.renameTo(target)) {
+                    throw IllegalStateException("Não foi possível salvar o roteiro temporário.")
+                }
+                inputFile = target
+            } finally {
+                if (temporary.exists()) temporary.delete()
+            }
+
+            // WorkManager Data is deliberately kept small: only a private file path is passed.
+            val input = workDataOf(VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath)
             val request = OneTimeWorkRequestBuilder<VideoRenderWorker>()
                 .setInputData(input)
                 .addTag(VideoRenderWorker.TAG)
                 .build()
-            WorkManager.getInstance(activity).enqueue(request)
+            WorkManager.getInstance(activity.applicationContext).enqueue(request)
             JSONObject().put("ok", true).put("workId", request.id.toString()).toString()
         } catch (e: Exception) {
+            inputFile?.delete()
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao iniciar").toString()
         }
     }
-
 
     @JavascriptInterface
     fun getVoices(): String {
@@ -68,9 +128,12 @@ class NativeVideoBridge(private val activity: Activity) {
             if (status == TextToSpeech.SUCCESS) {
                 try {
                     val list = org.json.JSONArray()
-                    engine?.voices?.filter { it.locale.language == "pt" }?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })?.forEach { voice ->
-                        list.put(JSONObject().put("name", voice.name).put("locale", voice.locale.toLanguageTag()).put("quality", voice.quality))
-                    }
+                    engine?.voices
+                        ?.filter { it.locale.language == "pt" }
+                        ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
+                        ?.forEach { voice ->
+                            list.put(JSONObject().put("name", voice.name).put("locale", voice.locale.toLanguageTag()).put("quality", voice.quality))
+                        }
                     result = list.toString()
                 } catch (_: Exception) { }
             }
@@ -84,8 +147,10 @@ class NativeVideoBridge(private val activity: Activity) {
     @JavascriptInterface
     fun openVideo(uriText: String) {
         try {
+            val uri = Uri.parse(uriText)
+            if (uri.scheme != "content") return
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(uriText), "video/mp4")
+                setDataAndType(uri, "video/mp4")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -96,7 +161,9 @@ class NativeVideoBridge(private val activity: Activity) {
     @JavascriptInterface
     fun getStatus(workId: String): String {
         return try {
-            val info = WorkManager.getInstance(activity).getWorkInfoById(UUID.fromString(workId)).get()
+            val info = WorkManager.getInstance(activity.applicationContext)
+                .getWorkInfoById(UUID.fromString(workId))
+                .get(3, TimeUnit.SECONDS)
             if (info == null) JSONObject().put("state", "NOT_FOUND").toString()
             else JSONObject()
                 .put("state", info.state.name)
@@ -106,7 +173,7 @@ class NativeVideoBridge(private val activity: Activity) {
                 .put("error", info.outputData.getString("error") ?: "")
                 .toString()
         } catch (e: Exception) {
-            JSONObject().put("state", "ERROR").put("error", e.message ?: "Erro ao consultar").toString()
+            JSONObject().put("state", "ERROR").put("error", e.message ?: "Não foi possível consultar o progresso").toString()
         }
     }
 }
