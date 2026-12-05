@@ -8,12 +8,22 @@ on:
       - 'android/**'
       - 'app.js'
       - 'story-parser.js'
+      - 'index.html'
+      - 'styles.css'
+      - 'sw.js'
+      - 'tools/**'
+      - 'test-fixtures/**'
       - '.github/workflows/android-apk.yml'
   pull_request:
     paths:
       - 'android/**'
       - 'app.js'
       - 'story-parser.js'
+      - 'index.html'
+      - 'styles.css'
+      - 'sw.js'
+      - 'tools/**'
+      - 'test-fixtures/**'
       - '.github/workflows/android-apk.yml'
 
 permissions:
@@ -47,6 +57,14 @@ jobs:
 
       - name: Executar testes independentes da plataforma
         run: |
+          node --check app.js
+          node --check story-parser.js
+          node --check sw.js
+          cmp -s app.js android/app/src/main/assets/www/app.js
+          cmp -s story-parser.js android/app/src/main/assets/www/story-parser.js
+          cmp -s index.html android/app/src/main/assets/www/index.html
+          cmp -s styles.css android/app/src/main/assets/www/styles.css
+          cmp -s sw.js android/app/src/main/assets/www/sw.js
           node tools/test_story_parser.js
           python3 tools/validate_project.py
           bash tools/test_timeline_kotlin.sh
