@@ -172,6 +172,9 @@ class NativeVideoBridge(private val activity: Activity) {
                 .put("uri", info.outputData.getString("uri") ?: "")
                 .put("error", info.outputData.getString("error") ?: "")
                 .toString()
+        } catch (_: java.util.concurrent.TimeoutException) {
+            // A slow first WorkManager database query is not a render failure.
+            JSONObject().put("state", "RUNNING").put("message", "Aguardando atualização do progresso").toString()
         } catch (e: Exception) {
             JSONObject().put("state", "ERROR").put("error", e.message ?: "Não foi possível consultar o progresso").toString()
         }
