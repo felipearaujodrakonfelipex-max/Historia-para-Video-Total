@@ -47,7 +47,7 @@ internal class AudioPipeline(private val context: Context) {
             }
             val wavs = synthesize(tts, speeches, temp)
             val pcm = ByteArray(pcmBytes.toInt())
-            for ((speech, wav) in speeches.zip(wavs)) {
+            for ((speech, wav) in wavs) {
                 val samples = readPcmWav(wav)
                 val offset = (speech.startMs.coerceAtLeast(0L) * SAMPLE_RATE / 1000L * BYTES_PER_SAMPLE).toInt().coerceIn(0, pcm.size)
                 val count = minOf(samples.size, pcm.size - offset)
@@ -180,37 +180,52 @@ internal class AudioPipeline(private val context: Context) {
         return null
     }
 
-    private fun synthesize(tts: TextToSpeech, speeches: List<Speech>, dir: File): List<File> {
-        val files = mutableListOf<File>()
-        for ((i, speech) in speeches.withIndex()) {
-            val file = File(dir, "speech-$i.wav")
-            val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }
-                ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
-                .orEmpty()
-            val voiceName = speech.voiceName
-            val selectedVoice = if (!voiceName.isNullOrBlank()) {
-                availablePtVoices.firstOrNull { it.name.equals(voiceName, true) }
-            } else null
-            // If a saved voice disappeared after an Android TTS update, choose a stable local fallback.
-            val fallbackVoice = if (availablePtVoices.isNotEmpty()) availablePtVoices[(i % availablePtVoices.size)] else null
-            (selectedVoice ?: fallbackVoice)?.let { tts.voice = it }
-            tts.setSpeechRate(speech.rate.coerceIn(0.5f, 2f))
-            val latch = CountDownLatch(1)
-            var failed = false
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String) {}
-                override fun onDone(id: String) { latch.countDown() }
-                @Deprecated("Deprecated in Android") override fun onError(id: String) { failed = true; latch.countDown() }
-                override fun onError(id: String, errorCode: Int) { failed = true; latch.countDown() }
-            })
-            val params = android.os.Bundle()
-            if (tts.synthesizeToFile(speech.text, params, file, "hvt-$i") != TextToSpeech.SUCCESS) {
-                throw IllegalStateException("Não foi possível iniciar a síntese da fala ${i + 1}")
+    private fun synthesize(tts: TextToSpeech, speeches: List<Speech>, dir: File): List<Pair<Speech, File>> {
+        val files = mutableListOf<Pair<Speech, File>>()
+        val maxChars = minOf(3500, (TextToSpeech.getMaxSpeechInputLength() - 1).coerceAtLeast(1))
+
+        for ((speechIndex, speech) in speeches.withIndex()) {
+            val chunks = EpisodeTimeline.splitSpeechText(speech.text, maxChars)
+            var offsetMs = 0L
+            for ((chunkIndex, chunk) in chunks.withIndex()) {
+                val chunkSpeech = speech.copy(
+                    text = chunk,
+                    startMs = safeAdd(speech.startMs, offsetMs)
+                )
+                val file = File(dir, "speech-$speechIndex-$chunkIndex.wav")
+                val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }
+                    ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
+                    .orEmpty()
+                val voiceName = speech.voiceName
+                val selectedVoice = if (!voiceName.isNullOrBlank()) {
+                    availablePtVoices.firstOrNull { it.name.equals(voiceName, true) }
+                } else null
+                val fallbackVoice = if (availablePtVoices.isNotEmpty()) {
+                    availablePtVoices[speechIndex % availablePtVoices.size]
+                } else null
+                (selectedVoice ?: fallbackVoice)?.let { tts.voice = it }
+                tts.setSpeechRate(speech.rate.coerceIn(0.5f, 2f))
+
+                val latch = CountDownLatch(1)
+                var failed = false
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String) {}
+                    override fun onDone(id: String) { latch.countDown() }
+                    @Deprecated("Deprecated in Android")
+                    override fun onError(id: String) { failed = true; latch.countDown() }
+                    override fun onError(id: String, errorCode: Int) { failed = true; latch.countDown() }
+                })
+                val params = android.os.Bundle()
+                val utteranceId = "hvt-$speechIndex-$chunkIndex"
+                if (tts.synthesizeToFile(chunkSpeech.text, params, file, utteranceId) != TextToSpeech.SUCCESS) {
+                    throw IllegalStateException("Não foi possível iniciar a síntese do bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
+                }
+                if (!latch.await(60, TimeUnit.SECONDS) || failed || !file.exists() || file.length() < 44L) {
+                    throw IllegalStateException("Falha ao gerar o bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
+                }
+                files += chunkSpeech to file
+                offsetMs = safeAdd(offsetMs, EpisodeTimeline.estimateMs(chunk))
             }
-            if (!latch.await(60, TimeUnit.SECONDS) || failed || !file.exists() || file.length() < 44L) {
-                throw IllegalStateException("Falha ao gerar a fala ${i + 1} com a voz instalada")
-            }
-            files += file
         }
         return files
     }
