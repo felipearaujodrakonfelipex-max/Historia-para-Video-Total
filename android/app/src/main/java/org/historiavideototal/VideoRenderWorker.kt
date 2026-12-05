@@ -110,7 +110,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             setProgress(workDataOf("percent" to 72, "message" to "Gerando diálogos e narração com voz local"))
             if (!containsTrack(audioFile, "audio/")) {
                 audioFile.delete()
-                AudioPipeline(applicationContext).render(payload, episodeDurationMs, audioFile)
+                val videoStartUs = firstTrackSampleTimeUs(videoFile, "video/")
+                AudioPipeline(applicationContext).render(payload, episodeDurationMs, audioFile, videoStartUs)
                 if (!containsTrack(audioFile, "audio/")) throw IllegalStateException("A etapa de áudio não produziu uma faixa válida")
                 writeCheckpoint(checkpointFile, "audio-complete")
             } else setProgress(workDataOf("percent" to 88, "message" to "Áudio AAC recuperado do checkpoint"))
@@ -373,6 +374,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         temp.writeText(JSONObject().put("workId", id.toString()).put("stage", stage)
             .put("updatedAt", System.currentTimeMillis()).toString())
         if (!temp.renameTo(file)) { file.delete(); temp.renameTo(file) }
+    }
+
+    private fun firstTrackSampleTimeUs(file: File, prefix: String): Long {
+        if (!file.exists()) return 0L
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith(prefix)) {
+                    extractor.selectTrack(index)
+                    return extractor.sampleTime.coerceAtLeast(0L)
+                }
+            }
+            0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            extractor.release()
+        }
     }
 
     private fun containsTrack(file: File, prefix: String): Boolean {
