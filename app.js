@@ -53,6 +53,34 @@ async function refreshProjectPicker(){
     picker.value=projectId;
   }catch(_){ /* A interface continua utilizável se o armazenamento estiver indisponível. */ }
 }
+function normalizeSceneList(items){
+  return items.filter(item=>item&&typeof item==='object').map((item,index)=>({
+    ...item,
+    title:typeof item.title==='string'&&item.title.trim()?item.title:'Cena '+String(index+1).padStart(2,'0'),
+    text:typeof item.text==='string'?item.text:'',
+    dialogues:Array.isArray(item.dialogues)?item.dialogues.filter(entry=>entry&&typeof entry==='object'):[],
+    narration:typeof item.narration==='string'?item.narration:'',
+    segments:Array.isArray(item.segments)?item.segments.filter(entry=>entry&&typeof entry==='object'&&typeof entry.text==='string'):[],
+    durationMs:Number.isFinite(Number(item.durationMs))?Math.max(0,Number(item.durationMs)):0
+  }));
+}
+function normalizeCharacterList(items){
+  const seen=new Set();
+  const palette=['#7c8cff','#ff8caa','#65cdbb','#f0b45c','#a78bfa','#5bc0eb','#e879a8','#8bcf78'];
+  return items.filter(item=>item&&typeof item==='object').map((item,index)=>{
+    const name=String(item.name||'').trim().replace(/\s+/g,' ');
+    return {
+      name,
+      description:String(item.description||''),
+      color:/^#[0-9a-f]{6}$/i.test(String(item.color||''))?item.color:palette[index%palette.length],
+      voice:String(item.voice||'')
+    };
+  }).filter(item=>{
+    const key=item.name.toLocaleLowerCase('pt-BR');
+    if(!key||seen.has(key))return false;
+    seen.add(key);return true;
+  });
+}
 async function loadProject(id){
   if(!id) return;
   try{
@@ -67,8 +95,8 @@ async function loadProject(id){
     try{localStorage.setItem('hvt-active-project',projectId)}catch(_){}
     $('storyText').value=data.story||'';
     $('episodeTitle').value=data.title||'';
-    scenes=Array.isArray(data.scenes)?data.scenes:[];
-    characters=Array.isArray(data.characters)?data.characters:[];
+    scenes=normalizeSceneList(Array.isArray(data.scenes)?data.scenes:[]);
+    characters=normalizeCharacterList(Array.isArray(data.characters)?data.characters:[]);
     sceneIndex=Math.min(Math.max(0,Number(data.sceneIndex)||0),Math.max(0,scenes.length-1));
     $('wordCount').textContent=countWords($('storyText').value)+' palavras';
     renderScenes();renderCharacters();updatePreview();
@@ -126,12 +154,13 @@ $('exportProject').addEventListener('click',()=>downloadJSON('historia-para-vide
 $('importProject').addEventListener('change',async e=>{
   const file=e.target.files?.[0];if(!file)return;
   try{
+    if(file.size>24*1024*1024)throw new Error('Arquivo excede o limite de 24 MB');
     const data=JSON.parse(await file.text());
-    if(data.format!=='historia-video-total-project'||!Array.isArray(data.scenes)||!Array.isArray(data.characters))throw new Error('Formato inválido');
+    if(!data||data.format!=='historia-video-total-project'||!Array.isArray(data.scenes)||!Array.isArray(data.characters))throw new Error('Formato inválido');
     projectId=createProjectId();
     $('storyText').value=typeof data.story==='string'?data.story:'';
     $('episodeTitle').value=typeof data.title==='string'?data.title:'';
-    scenes=data.scenes;characters=data.characters;sceneIndex=0;
+    scenes=normalizeSceneList(data.scenes);characters=normalizeCharacterList(data.characters);sceneIndex=0;
     $('wordCount').textContent=countWords($('storyText').value)+' palavras';
     renderScenes();renderCharacters();updatePreview();await saveProject();
   }catch(err){alert('Não foi possível importar: arquivo de projeto inválido.')}
@@ -202,20 +231,23 @@ $('saveScene').addEventListener('click',()=>{
 $('deleteScene').addEventListener('click',()=>{if(!scenes[sceneIndex])return;if(!confirm('Excluir esta cena?'))return;scenes.splice(sceneIndex,1);sceneIndex=Math.max(0,sceneIndex-1);renderScenes();updatePreview();scheduleSave()});
 $('addCharacter').addEventListener('click',()=>{
   const name=$('charName').value.trim(); if(!name){alert('Digite o nome do personagem.');return}
+  if(characters.some(item=>String(item.name||'').toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'))){alert('Este personagem já está no elenco.');return}
   characters.push({name,description:$('charRole').value.trim(),color:$('charColor').value,voice:$('charVoice').value});
   $('charName').value='';$('charRole').value='';$('avatarPreview').textContent='?';renderCharacters();updatePreview();scheduleSave();
 });
 function renderCharacters(){
-  $('characterList').innerHTML=characters.map((c,i)=>`<div class="character-card"><div class="avatar" style="background:${c.color}">${escapeHtml(c.name[0].toUpperCase())}</div><div><strong>${escapeHtml(c.name)}</strong><p>${escapeHtml(c.description||'Sem descrição visual')}</p></div><button class="remove" data-remove="${i}" aria-label="Remover ${escapeHtml(c.name)}">Remover</button></div>`).join('');
+  $('characterList').innerHTML=characters.map((c,i)=>`<div class="character-card"><div class="avatar" style="background:${c.color}">${escapeHtml(String(c.name||'?').charAt(0).toUpperCase())}</div><div><strong>${escapeHtml(c.name)}</strong><p>${escapeHtml(c.description||'Sem descrição visual')}</p></div><button class="remove" data-remove="${i}" aria-label="Remover ${escapeHtml(c.name)}">Remover</button></div>`).join('');
   $('characterList').querySelectorAll('[data-remove]').forEach(b=>b.addEventListener('click',()=>{characters.splice(Number(b.dataset.remove),1);renderCharacters();updatePreview();scheduleSave()}));
 }
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function updatePreview(){
-  const s=scenes[sceneIndex]; $('scenePosition').textContent=scenes.length?`${sceneIndex+1} / ${scenes.length}`:'0 / 0';
+  const s=scenes[sceneIndex];
+  const sceneText=String(s?.text||'');
+  $('scenePosition').textContent=scenes.length?`${sceneIndex+1} / ${scenes.length}`:'0 / 0';
   $('previewLabel').textContent=`CENA ${String(sceneIndex+1).padStart(2,'0')}`;
-  $('previewTitle').textContent=s?(s.text.split(/[.!?]/)[0].slice(0,70)||'Cena'):'Seu episódio começa aqui';
-  $('previewSubtitle').textContent=s?s.text.slice(0,170):'Organize sua história para visualizar as cenas.';
-  const c=characters[0];$('sceneCharacter').textContent=c?c.name[0].toUpperCase():'H';
+  $('previewTitle').textContent=s?(sceneText.split(/[.!?]/)[0].slice(0,70)||'Cena'):'Seu episódio começa aqui';
+  $('previewSubtitle').textContent=s?sceneText.slice(0,170):'Organize sua história para visualizar as cenas.';
+  const c=characters[0];$('sceneCharacter').textContent=c?String(c.name||'?').charAt(0).toUpperCase():'H';
   $('sceneCharacter').style.background=c?c.color:'linear-gradient(145deg,#a18cff,#70d8dc)';
 }
 $('prevScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex-1+scenes.length)%scenes.length;updatePreview()}});
