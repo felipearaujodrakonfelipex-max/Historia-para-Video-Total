@@ -149,7 +149,9 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 for (localFrame in 0 until sceneFrameCount) {
                     if (isStopped) throw InterruptedException("Renderização cancelada")
                     val caption = activeCaption(scene, localFrame * 1000L / 24L)
-                    val fallbackCaption = if ((scene.optJSONArray("dialogues")?.length() ?: 0) > 0) "" else scene.optString("narration", text).ifBlank { text }
+                    val hasOrderedSegments = (scene.optJSONArray("segments")?.length() ?: 0) > 0
+                    val hasLegacySpeech = (scene.optJSONArray("dialogues")?.length() ?: 0) > 0 || scene.optString("narration", "").isNotBlank()
+                    val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = inputSurface.lockCanvas(null)
                     try {
                         drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, characters, character, characterColor, captions, paint, small, body, shape)
@@ -208,6 +210,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     private fun activeCaption(scene: JSONObject, sceneTimeMs: Long): String? {
+        val segments = scene.optJSONArray("segments")
+        if (segments != null && segments.length() > 0) {
+            var selectedText: String? = null
+            var selectedStart = Long.MIN_VALUE
+            for (i in 0 until segments.length()) {
+                val segment = segments.optJSONObject(i) ?: continue
+                val text = segment.optString("text", "").trim()
+                if (text.isBlank()) continue
+                val start = segment.optLong("startMs", 0L).coerceAtLeast(0L)
+                val duration = segment.optLong("durationMs", EpisodeTimeline.estimateMs(text))
+                    .coerceAtLeast(EpisodeTimeline.estimateMs(text))
+                val end = if (Long.MAX_VALUE - start < duration) Long.MAX_VALUE else start + duration
+                if (start <= sceneTimeMs && sceneTimeMs < end && start >= selectedStart) {
+                    selectedText = text
+                    selectedStart = start
+                }
+            }
+            return selectedText
+        }
+
+        // Legacy project format: dialogue list followed by optional narration.
         val dialogues = scene.optJSONArray("dialogues") ?: JSONArray()
         var selected: JSONObject? = null
         var selectedStart = Long.MIN_VALUE
@@ -216,18 +239,28 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         for (i in 0 until dialogues.length()) {
             val item = dialogues.optJSONObject(i) ?: continue
             val start = item.optLong("startMs", 0L).coerceAtLeast(0L)
-            val end = start + EpisodeTimeline.estimateMs(item.optString("text"))
+            val duration = item.optLong("durationMs", EpisodeTimeline.estimateMs(item.optString("text")))
+                .coerceAtLeast(EpisodeTimeline.estimateMs(item.optString("text")))
+            val end = if (Long.MAX_VALUE - start < duration) Long.MAX_VALUE else start + duration
             lastDialogueEnd = maxOf(lastDialogueEnd, end)
             if (start <= sceneTimeMs && sceneTimeMs < end && start >= selectedStart) {
-                selected = item; selectedStart = start; selectedEnd = end
+                selected = item
+                selectedStart = start
+                selectedEnd = end
             }
         }
-        if (selected != null && sceneTimeMs < selectedEnd) return selected.optString("text").takeIf { it.isNotBlank() }
+        if (selected != null && sceneTimeMs < selectedEnd) {
+            return selected.optString("text").takeIf { it.isNotBlank() }
+        }
         val narration = scene.optString("narration", "").trim()
         if (narration.isNotBlank()) {
             val narrationStart = if (dialogues.length() > 0) lastDialogueEnd + 250L else 0L
             val narrationEnd = narrationStart + EpisodeTimeline.estimateMs(narration)
             if (sceneTimeMs in narrationStart until narrationEnd) return narration
+        }
+        if (dialogues.length() == 0 && narration.isBlank()) {
+            val fallback = scene.optString("text", "").trim()
+            if (fallback.isNotBlank() && sceneTimeMs < EpisodeTimeline.estimateMs(fallback)) return fallback
         }
         return null
     }
