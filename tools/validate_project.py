@@ -49,6 +49,7 @@ check('Surface do encoder usa Canvas acelerado', 'surface.lockHardwareCanvas()' 
 check('Renderizador WebM libera captura em erro', 'renderFailed' in app and 'stream.getTracks().forEach(track=>track.stop())' in app, 'browser capture tracks are stopped on failures')
 check('APK não solicita internet', 'android.permission.INTERNET' not in manifest and 'android:allowBackup="false"' in manifest, 'offline app does not request network or automatic app-data backup')
 check('Permissão de serviço foreground', 'FOREGROUND_SERVICE' in manifest, 'foreground render service')
+check('Compatibilidade de gravação Android 8/9', 'WRITE_EXTERNAL_STORAGE' in manifest and 'maxSdkVersion="28"' in manifest and 'requestPermissions' in main, 'legacy storage permission is limited to API 28 and requested when needed')
 check('Workflow de compilação na nuvem', "gradle-version: '8.11.1'" in workflow and 'assembleDebug' in workflow and 'upload-artifact@v4' in workflow, 'provisions Gradle and publishes APK artifact')
 check('Provisionamento Android SDK', 'platforms;android-35' in workflow and 'build-tools;35.0.0' in workflow, 'installs pinned Android SDK packages')
 check('Documentação para compilar sem PC', 'GitHub Actions' in cloud_doc and 'Run workflow' in cloud_doc, 'phone-friendly cloud build instructions')
