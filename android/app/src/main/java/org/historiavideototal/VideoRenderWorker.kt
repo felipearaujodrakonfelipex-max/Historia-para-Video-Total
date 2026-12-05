@@ -413,8 +413,17 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(file.absolutePath)
-            (0 until extractor.trackCount).any { (extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "").startsWith(prefix) }
-        } catch (_: Exception) { false } finally { extractor.release() }
+            val matchingTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                (extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) ?: "").startsWith(prefix)
+            } ?: return false
+            extractor.selectTrack(matchingTrack)
+            val sample = ByteBuffer.allocate(4 * 1024 * 1024)
+            extractor.readSampleData(sample, 0) > 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            extractor.release()
+        }
     }
 
     private fun hasAudioAndVideo(file: File): Boolean = containsTrack(file, "video/") && containsTrack(file, "audio/")
