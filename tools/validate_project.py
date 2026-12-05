@@ -24,7 +24,7 @@ fixture = json.loads((root/'test-fixtures/audio-two-scene-episode.json').read_te
 check('Interface chama ponte Android', 'AndroidVideo.startEpisode' in app and 'getStatus(workId)' in app, 'start/status bridge')
 check('H.264 e MediaMuxer no worker', 'MIMETYPE_VIDEO_AVC' in worker and 'MediaMuxer' in worker, 'native video encoding')
 check('TTS local e AAC no pipeline', 'TextToSpeech' in audio and 'MIME_AAC' in audio and 'MediaCodec' in audio, 'speech + AAC encoder')
-check('Mux de áudio e vídeo', 'muxAudioVideo' in audio and 'copySamples(video' in audio and 'copySamples(audio' in audio, 'two-track mux')
+check('Mux de áudio e vídeo', 'muxAudioVideo' in audio and 'copySamplesInterleaved' in audio and 'muxer.addTrack(f)' in audio, 'two-track mux with presentation-time interleaving')
 check('Validação estrita de faixas finais', 'MediaExtractor' in worker and 'MediaFormat.MIMETYPE_VIDEO_AVC' in worker and 'audio/mp4a-latm' in worker and 'differenceMs > 1000L' in worker, 'exact H.264/AAC MIME, readable samples and duration tolerance')
 check('Timeline compartilhada', 'EpisodeTimeline.build' in worker and 'EpisodeTimeline.build' in audio, 'common scene timing')
 check('Áudio consome segmentos ordenados', 'optJSONArray("segments")' in audio and 'segment.optLong("startMs"' in audio, 'ordered parser segments reach TTS scheduling')
