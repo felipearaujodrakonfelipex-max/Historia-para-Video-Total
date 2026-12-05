@@ -1,28 +1,28 @@
-# História para Vídeo Total 2.0 — estado real da etapa de produção
+# História para Vídeo Total 2.0 — estado real do projeto
 
-| Recurso | Implementação no projeto | Teste realizado | Resultado honesto |
-|---|---|---|---|
-| História inteira → cenas | `story-parser.js`: parágrafos/cenas automáticos | `tools/test_story_parser.js` | **PASSOU no parser**; exige fala no formato `Nome: texto` |
-| Identificação de personagens | Extrai nomes de falantes e cria elenco procedural | Teste do parser com Felipe e Naruto | **PASSOU no parser**; não compreende qualquer prosa livre |
-| Diálogos e narração | Linhas de falas são estruturadas; texto restante vira narração | Teste do parser | **PASSOU no parser** |
-| Vozes locais | `TextToSpeech`, lista de vozes portuguesas e atribuição por personagem | Inspeção estática; sem Android para executar TTS | **Implementado no código, não executado**; duas vozes dependem de duas vozes instaladas |
-| AAC | `MediaCodec` com AAC-LC | Inspeção estática | **Implementado no código, não executado** |
-| H.264 | `MediaCodec` AVC com Surface | Inspeção estática | **Implementado no código, não executado** |
-| Sincronização | `EpisodeTimeline.kt` alimenta render de vídeo e posicionamento das falas | Compilação isolada e teste Kotlin com stubs JSON | **PASSOU para a lógica de timeline**; sincronização audiovisual real não medida |
-| MP4 com duas faixas | `MediaMuxer` combina vídeo e AAC; `MediaExtractor` confere tracks | Inspeção estática | **Implementado no código, MP4 real ainda não gerado** |
-| Personagens animados | Até três figuras procedurais, movimento de membros/corpo, leve câmera e paletas por cena | Inspeção estática | **Implementado no código**; não é animação avançada nem lip-sync |
-| Checkpoints | Arquivos persistentes para etapas completas de vídeo, áudio e mux | Inspeção estática | **Checkpoint por etapa**; não salva cada cena individualmente |
-| Exportação para galeria | `MediaStore` em `Movies/HistoriaParaVideoTotal` | Inspeção estática | **Implementado no código, não executado** |
-| Teste de episódio | Fixture JSON com duas cenas, dois personagens, falas e narração | Validação estrutural | **Fixture validada**, mas não foi renderizada pelo APK |
-| APK | Projeto Gradle Android preparado | Verificação de ferramentas | **Não compilado** |
-| Galaxy A25 5G | Otimizações conservadoras: 480p padrão, 24 fps, orçamento de memória | Nenhum teste físico | **Não testado no aparelho** |
+Atualizado em 2026-12-05.
 
-## Bloqueios que impedem declarar conclusão
+| Área | Estado no código | Validação necessária |
+|---|---|---|
+| Parser | Segmentos ordenados, nomes completos, divisão de falas longas e compatibilidade com projetos antigos | Testes Node e comparação com assets Android |
+| Timeline | Usa segmentos ordenados e mantém formato legado | Teste Kotlin isolado; conferir sincronismo real no APK |
+| Áudio | TextToSpeech local, divisão pelo limite da API, WAV PCM validado, mixagem PCM e AAC-LC | Executar em Android com vozes pt-BR instaladas |
+| Vídeo | MediaCodec AVC, superfície liberada no finally, legendas baseadas nos segmentos | Executar em Android e reproduzir o MP4 |
+| Mux MP4 | MediaExtractor + MediaMuxer, amostras intercaladas por timestamp | Gerar e reproduzir MP4 real |
+| Exportação | MediaStore com IS_PENDING durante a cópia | Conferir na Galeria do aparelho |
+| Roteiros grandes | Payload persistido em arquivo privado; WorkManager recebe apenas caminho | Testar histórias acima de 10 KB e perto do limite configurado |
+| WebView | Navegação limitada aos assets locais; acesso universal entre arquivos desativado | Teste de navegação no APK |
+| Projetos locais | IDs individuais, autosave serializado e seletor de projetos | Testar fechamento, reabertura, importação e projetos múltiplos |
+| Service Worker | Parser incluído no cache; fallback HTML apenas para navegação | Testar offline em navegador HTTPS |
+| APK | Workflow de build na nuvem e verificações automatizadas | Aguardar conclusão da execução atual do GitHub Actions |
+| Galaxy A25 | Não há teste físico nesta revisão | Instalar, renderizar, reproduzir e medir memória/temperatura |
 
-1. Este ambiente não tem Gradle, wrapper Gradle nem Android SDK; não foi possível compilar APK.
-2. Sem execução Android, não há MP4 de produção do aplicativo para reproduzir ou inspecionar.
-3. O áudio PCM é montado em memória; há limite de segurança calculado pela memória disponível. Episódios muito longos podem ser recusados.
-4. Checkpoints são por etapa completa, não por cena. Interrupção durante uma etapa pode exigir refazer essa etapa.
-5. Não há música/efeitos sonoros nem sincronização labial.
+## Limitações que permanecem
 
-**Conclusão:** o projeto avançou em integração e testes automatizados de lógica, mas ainda não pode ser chamado de criador de episódios completo e validado. A próxima validação obrigatória é compilar o APK, executar o fixture no Android, reproduzir o MP4 e confirmar H.264/AAC, vozes e sincronização no aparelho-alvo.
+- Personagens são avatares procedurais simples; não há rig avançado ou lip-sync.
+- Música e efeitos sonoros ainda não fazem parte do pipeline.
+- A duração total de áudio ainda é limitada pelo orçamento de memória disponível para o PCM.
+- Vozes e qualidade pt-BR dependem do mecanismo TTS instalado.
+- Os testes automatizados não simulam MediaCodec, TextToSpeech ou MediaStore reais.
+
+**Não declarar o projeto concluído** antes de uma execução bem-sucedida do workflow, instalação do APK e reprodução de um episódio real no Android.
