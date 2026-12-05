@@ -288,7 +288,7 @@ internal class AudioPipeline(private val context: Context) {
         }
         val bytesPerFrame = channels * BYTES_PER_SAMPLE
         val frames = minOf(dataSize, bytes.size - dataStart) / bytesPerFrame
-        if (frames <= 0) return ByteArray(0)
+        if (frames <= 0) throw IllegalStateException("WAV TTS sem amostras de áudio")
 
         val mono = ShortArray(frames)
         for (frame in 0 until frames) {
