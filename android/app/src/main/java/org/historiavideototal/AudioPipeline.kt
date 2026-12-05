@@ -366,7 +366,9 @@ internal class AudioPipeline(private val context: Context) {
                             codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputEos = true
                         } else {
-                            val count = minOf(buffer.remaining(), remaining)
+                            val available = minOf(buffer.remaining(), remaining)
+                            val count = available - (available % (CHANNELS * BYTES_PER_SAMPLE))
+                            if (count <= 0) throw IllegalStateException("Buffer AAC não comporta um frame PCM completo")
                             buffer.put(pcm, inputOffset, count)
                             val frames = count / (CHANNELS * BYTES_PER_SAMPLE)
                             codec.queueInputBuffer(inIndex, 0, count, ptsUs, 0)
@@ -398,30 +400,49 @@ internal class AudioPipeline(private val context: Context) {
     }
 
     fun muxAudioVideo(videoFile: File, audioFile: File, outputFile: File) {
-        val video = MediaExtractor(); val audio = MediaExtractor()
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val video = MediaExtractor()
+        val audio = MediaExtractor()
+        var muxer: MediaMuxer? = null
         var started = false
         try {
-            video.setDataSource(videoFile.absolutePath); audio.setDataSource(audioFile.absolutePath)
-            var videoTrack = -1; var audioTrack = -1
+            video.setDataSource(videoFile.absolutePath)
+            audio.setDataSource(audioFile.absolutePath)
+            val muxerInstance = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = muxerInstance
+
+            var videoTrack = -1
+            var audioTrack = -1
             for (i in 0 until video.trackCount) {
-                val f = video.getTrackFormat(i)
-                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("video/")) { video.selectTrack(i); videoTrack = muxer.addTrack(f); break }
+                val format = video.getTrackFormat(i)
+                if ((format.getString(MediaFormat.KEY_MIME) ?: "").startsWith("video/")) {
+                    video.selectTrack(i)
+                    videoTrack = muxerInstance.addTrack(format)
+                    break
+                }
             }
             for (i in 0 until audio.trackCount) {
-                val f = audio.getTrackFormat(i)
-                if ((f.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) { audio.selectTrack(i); audioTrack = muxer.addTrack(f); break }
+                val format = audio.getTrackFormat(i)
+                if ((format.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
+                    audio.selectTrack(i)
+                    audioTrack = muxerInstance.addTrack(format)
+                    break
+                }
             }
-            if (videoTrack < 0 || audioTrack < 0) throw IllegalStateException("Faixa H.264 ou AAC ausente antes da união")
-            muxer.start(); started = true
-            copySamplesInterleaved(video, audio, muxer, videoTrack, audioTrack)
+            if (videoTrack < 0 || audioTrack < 0) {
+                throw IllegalStateException("Faixa H.264 ou AAC ausente antes da união")
+            }
+            muxerInstance.start()
+            started = true
+            copySamplesInterleaved(video, audio, muxerInstance, videoTrack, audioTrack)
         } finally {
-            try { if (started) muxer.stop() } catch (_: Exception) {}
-            try { muxer.release() } catch (_: Exception) {}
+            try { if (started) muxer?.stop() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
             try { video.release() } catch (_: Exception) {}
             try { audio.release() } catch (_: Exception) {}
         }
-        if (!outputFile.exists() || outputFile.length() < 2048L) throw IllegalStateException("MP4 final inválido")
+        if (!outputFile.exists() || outputFile.length() < 2048L) {
+            throw IllegalStateException("MP4 final inválido")
+        }
     }
 
     private fun copySamplesInterleaved(
