@@ -42,17 +42,42 @@ import kotlinx.coroutines.withContext
  */
 class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     companion object {
-        const val KEY_PAYLOAD = "episode_payload"
+        const val KEY_PAYLOAD = "episode_payload" // Legacy compatibility.
+        const val KEY_PAYLOAD_FILE = "episode_payload_file"
         const val TAG = "hvt-native-render"
         private const val CHANNEL = "hvt_render"
         private const val NOTIFICATION_ID = 2202
     }
 
     override suspend fun doWork() = withContext(Dispatchers.IO) {
-        val raw = inputData.getString(KEY_PAYLOAD) ?: return@withContext Result.failure()
-        val payload = try { JSONObject(raw) } catch (_: Exception) { return@withContext Result.failure() }
+        val inputFile = inputData.getString(KEY_PAYLOAD_FILE)?.let { File(it) }
+        val raw = try {
+            if (inputFile != null) {
+                val allowedDirectory = File(applicationContext.filesDir, "episode-input").canonicalFile
+                val resolvedFile = inputFile.canonicalFile
+                require(resolvedFile.parentFile == allowedDirectory && resolvedFile.isFile) {
+                    "Arquivo de roteiro temporário inválido."
+                }
+                resolvedFile.readText(Charsets.UTF_8)
+            } else {
+                inputData.getString(KEY_PAYLOAD)
+            }
+        } catch (e: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(workDataOf("error" to (e.message ?: "Não foi possível ler o roteiro.")))
+        } ?: run {
+            inputFile?.delete()
+            return@withContext Result.failure()
+        }
+        val payload = try { JSONObject(raw) } catch (_: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(workDataOf("error" to "O arquivo do roteiro não contém JSON válido."))
+        }
         val scenes = payload.optJSONArray("scenes") ?: JSONArray()
-        if (scenes.length() == 0) return@withContext Result.failure()
+        if (scenes.length() == 0) {
+            inputFile?.delete()
+            return@withContext Result.failure(workDataOf("error" to "O episódio não contém cenas."))
+        }
         val title = payload.optString("title", "historia-para-video").ifBlank { "historia-para-video" }
         val seconds = payload.optInt("secondsPerScene", 8).coerceIn(2, 30)
         val timings = EpisodeTimeline.build(scenes, seconds)
@@ -100,6 +125,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             setProgress(workDataOf("percent" to 96, "message" to "Salvando na galeria"))
             val uri = publishToGallery(outFile, title)
             workDir.deleteRecursively()
+            inputFile?.delete()
             setProgress(workDataOf("percent" to 100, "message" to "Concluído"))
             Result.success(workDataOf("uri" to uri.toString()))
         } catch (e: Exception) {
@@ -107,6 +133,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             if (!containsTrack(videoFile, "video/")) videoFile.delete()
             if (!containsTrack(audioFile, "audio/")) audioFile.delete()
             if (!hasAudioAndVideo(outFile)) outFile.delete()
+            inputFile?.delete()
             try { writeCheckpoint(checkpointFile, "failed: ${e.message ?: e.javaClass.simpleName}") } catch (_: Exception) {}
             Result.failure(workDataOf("error" to (e.message ?: e.javaClass.simpleName)))
         }
