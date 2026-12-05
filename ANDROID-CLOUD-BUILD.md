@@ -1,6 +1,6 @@
 # Compilar o APK na nuvem
 
-O workflow `.github/workflows/android-apk.yml` provisiona JDK 17, Gradle 8.11.1, Android SDK Platform 35 e Build Tools 35.0.0. Não precisa instalar SDK no celular nem configurar chave de API.
+O workflow `.github/workflows/android-apk.yml`, executado pelo GitHub Actions, provisiona JDK 17, Gradle 8.11.1, Android SDK Platform 35 e Build Tools 35.0.0. Não precisa instalar SDK no celular nem configurar chave de API.
 
 ## Pelo celular
 
