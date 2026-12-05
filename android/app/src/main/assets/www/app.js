@@ -284,13 +284,23 @@ $('renderVideo').addEventListener('click',async()=>{
   const quality=Number($('videoQuality').value),w=quality===720?1280:854,h=quality===720?720:480;
   const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
   const stream=canvas.captureStream(24);let mime='video/webm;codecs=vp9';if(!MediaRecorder.isTypeSupported(mime))mime='video/webm';
-  let recorder;try{recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:quality===720?3500000:1800000})}catch(e){finishError('Não foi possível iniciar a gravação neste navegador.');return}
-  const chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  let recorder;
+  try{recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:quality===720?3500000:1800000)}
+  catch(e){stream.getTracks().forEach(track=>track.stop());finishError('Não foi possível iniciar a gravação neste navegador.');return}
+  const chunks=[];
+  let renderFailed=false;
+  recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   recorder.onstop=()=>{
+    if(renderFailed){stream.getTracks().forEach(track=>track.stop());return}
     const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(($('episodeTitle').value.trim()||'meu-episodio').replace(/[^\w\-]+/g,'-'))+'.webm';a.textContent='Baixar vídeo WebM';$('exportResult').innerHTML='<strong>Vídeo renderizado!</strong><br>O arquivo foi criado localmente. Toque no link para salvar.';$('exportResult').appendChild(a);$('exportResult').hidden=false;$('progressText').textContent='Renderização concluída';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';stream.getTracks().forEach(t=>t.stop());renderBusy=false;$('renderVideo').disabled=false;
   };
-  recorder.onerror=()=>finishError('O navegador encontrou um erro durante a gravação.');
-  recorder.start(500);
+  recorder.onerror=()=>{
+    renderFailed=true;
+    finishError('O navegador encontrou um erro durante a gravação.');
+    try{if(recorder.state!=='inactive')recorder.stop()}catch(_){}
+    stream.getTracks().forEach(track=>track.stop());
+  };
+  try{recorder.start(500)}catch(e){stream.getTracks().forEach(track=>track.stop());finishError('Não foi possível iniciar a gravação neste navegador.');return}
   const seconds=Math.max(2,Number($('sceneSeconds').value));const totalMs=scenes.length*seconds*1000;const start=performance.now();let lastScene=-1;
   function frame(now){
     if(!renderBusy)return;const elapsed=now-start;const idx=Math.min(scenes.length-1,Math.floor(elapsed/(seconds*1000)));
