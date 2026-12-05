@@ -221,7 +221,8 @@ internal class AudioPipeline(private val context: Context) {
                     availablePtVoices[speechIndex % availablePtVoices.size]
                 } else null
                 (selectedVoice ?: fallbackVoice)?.let { tts.voice = it }
-                tts.setSpeechRate(speech.rate.coerceIn(0.5f, 2f))
+                val normalizedRate = speech.rate.coerceIn(0.5f, 2f)
+                tts.setSpeechRate(normalizedRate)
 
                 val latch = CountDownLatch(1)
                 var failed = false
@@ -237,7 +238,8 @@ internal class AudioPipeline(private val context: Context) {
                 if (tts.synthesizeToFile(chunkSpeech.text, params, file, utteranceId) != TextToSpeech.SUCCESS) {
                     throw IllegalStateException("Não foi possível iniciar a síntese do bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
                 }
-                if (!latch.await(60, TimeUnit.SECONDS) || failed || !file.exists() || file.length() < 44L) {
+                val timeoutMs = (EpisodeTimeline.estimateMs(chunk) * 2.0 / normalizedRate).toLong().coerceIn(60_000L, 600_000L)
+                if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS) || failed || !file.exists() || file.length() < 44L) {
                     throw IllegalStateException("Falha ao gerar o bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
                 }
                 files += chunkSpeech to file
