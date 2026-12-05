@@ -1,29 +1,42 @@
-# Testes e verificações — integração de produção 2.0-dev
+# Testes — motor e integração 2.0
 
-Data: 2026-12-04
+Atualizado em 2026-12-05.
 
-## Testes executados neste ambiente
+## Testes automatizados locais
 
-| Teste | Resultado | O que comprova |
-|---|---|---|
-| `node --check app.js` | PASSOU | Sintaxe JavaScript da interface |
-| `node --check story-parser.js` | PASSOU | Sintaxe do parser automático |
-| `node tools/test_story_parser.js` | PASSOU | Duas cenas, dois personagens, falas, narração e horários no parser real |
-| `./tools/test_timeline_kotlin.sh` | PASSOU | Compila e executa `EpisodeTimeline.kt` com stubs de JSON; verifica offsets e duração estimada |
-| `python3 tools/validate_project.py` | PASSOU | 12 verificações estruturais de integração no código-fonte |
-| Sincronização WebView assets | PASSOU | HTML, CSS, JS, parser e manifest copiados para `android/assets/www` |
-| Integridade do ZIP | PASSOU após empacotamento | `unzip -t` sem erros |
+```bash
+node --check app.js
+node --check story-parser.js
+node --check sw.js
+node tools/test_story_parser.js
+python3 tools/validate_project.py
+bash tools/test_timeline_kotlin.sh
+```
 
-## Não executados / não comprovados
+### O que cobrem
 
-- Compilação Gradle/APK: não executada; não há Gradle, wrapper Gradle nem Android SDK neste ambiente.
-- TextToSpeech Android: não executado; vozes disponíveis e qualidade pt-BR não verificadas.
-- MediaCodec AAC/H.264 e MediaMuxer: não executados no Android.
-- MP4 de produção: nenhum MP4 foi gerado pelo aplicativo nesta sessão; não há reprodução real nem inspeção de faixas de um arquivo produzido pelo APK.
-- Duas vozes distintas: não comprovadas; dependem das vozes portuguesas instaladas no Android.
-- Duração/sincronização audiovisual: timeline tem teste Kotlin isolado, mas sincronização real de mídia não foi medida.
-- Recuperação: checkpoints por etapa foram implementados no código, mas não foram testados com encerramento forçado/reinicialização.
-- Galaxy A25 5G / Android 16 / Exynos 1280: não testado fisicamente.
+- Parser: cenas, falas, narração, ordem, nomes completos e texto longo.
+- Timeline Kotlin: compatibilidade com formato legado, segmentos ordenados, offsets contínuos e divisão de falas.
+- Validação Python: presença e integração estática de áudio, vídeo, WebView, WorkManager, MediaStore, assets e workflow.
+- Workflow: sincronização dos arquivos web, testes e compilação Android.
 
-## Interpretação correta
-Os testes aprovados são testes de parser, timeline isolada e verificações estáticas. Eles não substituem um build Android nem uma produção real de MP4 no dispositivo. Não declarar o motor de produção como concluído até executar o APK e reproduzir/inspecionar o arquivo final.
+## O que não é simulado
+
+Os testes isolados não executam:
+- TextToSpeech real nem pacotes de voz;
+- MediaCodec H.264/AAC;
+- MediaMuxer/MediaExtractor no aparelho;
+- publicação e abertura MediaStore;
+- comportamento térmico ou consumo de memória no Galaxy A25.
+
+## Validação física obrigatória
+
+1. Instalar APK debug gerado pelo workflow mais recente.
+2. Renderizar `test-fixtures/audio-two-scene-episode.json`.
+3. Confirmar duas cenas, diálogos e narração na ordem.
+4. Reproduzir o MP4 em player independente.
+5. Conferir faixas `video/avc` e `audio/mp4a-latm`.
+6. Conferir legendas, vozes, duração e item na Galeria.
+7. Testar episódio maior e observar memória/temperatura.
+
+Não confundir PASS de teste estático com validação real de áudio/vídeo.
