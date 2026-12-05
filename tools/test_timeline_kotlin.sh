@@ -44,7 +44,12 @@ fun main() {
     check(timeline[2].startMs == timeline[1].startMs + timeline[1].durationMs)
     check(timeline[2].durationMs >= 7100L)
     check(EpisodeTimeline.totalDuration(timeline) == timeline[2].startMs + timeline[2].durationMs)
-    println("PASS | EpisodeTimeline Kotlin: formato legado, segmentos ordenados, offsets contínuos e duração suficiente")
+    val longSpeech = "palavra ".repeat(1000)
+    val chunks = EpisodeTimeline.splitSpeechText(longSpeech)
+    check(chunks.isNotEmpty() && chunks.all { it.length <= 3500 })
+    check(chunks.joinToString(" ") == longSpeech.trim())
+    check(EpisodeTimeline.estimateMs(longSpeech) >= chunks.size * 900L)
+    println("PASS | EpisodeTimeline Kotlin: timeline legada/ordenada, offsets, duração e divisão de falas longas")
 }
 KT
 kotlinc "$TMP/org/json/JsonStubs.kt" "$ROOT/android/app/src/main/java/org/historiavideototal/EpisodeTimeline.kt" "$TMP/TimelineSmoke.kt" -include-runtime -d "$TMP/timeline-test.jar"
