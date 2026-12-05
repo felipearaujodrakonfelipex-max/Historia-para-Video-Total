@@ -13,12 +13,15 @@ if [[ -z "$JAVA_MAJOR" || "$JAVA_MAJOR" -lt 17 ]]; then
   echo "ERRO: JDK 17+ necessário; encontrado: ${JAVA_VERSION:-desconhecido}"; exit 2
 fi
 
-if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
-  echo 'ERRO: Android SDK ausente. Use o workflow .github/workflows/android-apk.yml para provisioná-lo na nuvem.'
-  exit 2
-fi
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-[[ -d "$SDK/platforms/android-35" ]] || { echo 'ERRO: Android SDK Platform 35 não instalado.'; exit 2; }
+SDK=""
+for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+  if [[ -n "$candidate" && -d "$candidate/platforms/android-35" ]]; then
+    SDK="$candidate"
+    break
+  fi
+done
+[[ -n "$SDK" ]] || { echo 'ERRO: Android SDK Platform 35 ausente. Use o workflow .github/workflows/android-apk.yml para provisioná-lo na nuvem.'; exit 2; }
+[[ -d "$SDK/build-tools/35.0.0" ]] || { echo 'ERRO: Android Build Tools 35.0.0 não instalado.'; exit 2; }
 
 cd "$ANDROID_DIR"
 if [[ ! -x ./gradlew || ! -s gradle/wrapper/gradle-wrapper.jar ]]; then
