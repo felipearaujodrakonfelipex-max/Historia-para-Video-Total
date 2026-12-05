@@ -210,7 +210,7 @@ internal class AudioPipeline(private val context: Context) {
                     startMs = safeAdd(speech.startMs, offsetMs)
                 )
                 val file = File(dir, "speech-$speechIndex-$chunkIndex.wav")
-                val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }
+                val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" && !it.isNetworkConnectionRequired }
                     ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
                     .orEmpty()
                 val voiceName = speech.voiceName
