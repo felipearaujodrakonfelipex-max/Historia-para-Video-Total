@@ -98,6 +98,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val outFile = File(workDir, "episode-final.mp4")
         val checkpointFile = File(workDir, "checkpoint.json")
         try {
+            AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
             setForeground(createForegroundInfo("Preparando vídeo H.264"))
             if (!containsTrack(videoFile, "video/")) {
                 videoFile.delete()
