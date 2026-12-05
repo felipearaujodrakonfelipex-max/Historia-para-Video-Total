@@ -130,12 +130,10 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             setProgress(workDataOf("percent" to 100, "message" to "Concluído"))
             Result.success(workDataOf("uri" to uri.toString()))
         } catch (e: Exception) {
-            // Keep only fully validated stage outputs. WorkManager retry can reuse completed phases.
-            if (!containsTrack(videoFile, "video/")) videoFile.delete()
-            if (!containsTrack(audioFile, "audio/")) audioFile.delete()
-            if (!hasAudioAndVideo(outFile)) outFile.delete()
+            // This request is terminal (Result.failure), so remove its private work files.
+            // A process death without this catch is handled by WorkManager and can reuse checkpoints.
             inputFile?.delete()
-            try { writeCheckpoint(checkpointFile, "failed: ${e.message ?: e.javaClass.simpleName}") } catch (_: Exception) {}
+            workDir.deleteRecursively()
             Result.failure(workDataOf("error" to (e.message ?: e.javaClass.simpleName)))
         }
     }
@@ -212,7 +210,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             try { inputSurface?.release() } catch (_: Exception) {}
             try { encoder.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
-            muxer?.release()
+            try { muxer?.release() } catch (_: Exception) {}
         }
     }
 
