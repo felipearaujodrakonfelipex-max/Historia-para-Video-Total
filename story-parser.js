@@ -10,9 +10,31 @@
     if (words.length > 5 || STARTERS.has(words[0].toLocaleLowerCase('pt-BR'))) return false;
     return /^[\p{L}][\p{L}\p{M}'’-]*(?:\s+[\p{L}][\p{L}\p{M}'’-]*)*$/u.test(name);
   }
+  function splitSpeechText(text, maxChars = 3500) {
+    const limit = Math.max(1, maxChars);
+    const chunks = [];
+    let current = '';
+    for (const word of String(text || '').trim().split(/\\s+/).filter(Boolean)) {
+      if (word.length > limit) {
+        if (current) { chunks.push(current); current = ''; }
+        for (let offset = 0; offset < word.length; offset += limit) chunks.push(word.slice(offset, offset + limit));
+      } else if (!current) {
+        current = word;
+      } else if ((current + ' ' + word).length <= limit) {
+        current += ' ' + word;
+      } else {
+        chunks.push(current);
+        current = word;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  }
   function estimateSpeechMs(text) {
-    const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
-    return Math.max(900, Math.ceil(words / 1.8 * 1000) + 900);
+    const clean = String(text || '').trim();
+    const words = clean.split(/\\s+/).filter(Boolean).length;
+    const chunks = Math.max(1, splitSpeechText(clean).length);
+    return Math.max(900, Math.ceil(words / 1.8 * 1000) + chunks * 900);
   }
   function parse(raw, existingCharacters, voices) {
     const source = String(raw || '').replace(/\r\n?/g, '\n').trim();
@@ -61,5 +83,5 @@
     });
     return { scenes, characters: Array.from(roster.values()) };
   }
-  global.HVTStoryParser = { parse, estimateSpeechMs, validSpeaker };
+  global.HVTStoryParser = { parse, estimateSpeechMs, splitSpeechText, validSpeaker };
 })(typeof window !== 'undefined' ? window : globalThis);
