@@ -24,7 +24,7 @@ fixture = json.loads((root/'test-fixtures/audio-two-scene-episode.json').read_te
 check('Interface chama ponte Android', 'AndroidVideo.startEpisode' in app and 'getStatus(workId)' in app, 'start/status bridge')
 check('Ponte Android persiste JSON antes do WorkManager', 'FileOutputStream(temporary)' in (root/'android/app/src/main/java/org/historiavideototal/MainActivity.kt').read_text() and 'KEY_PAYLOAD_FILE to target.absolutePath' in (root/'android/app/src/main/java/org/historiavideototal/MainActivity.kt').read_text(), 'native bridge writes payload to a private file and passes only its path to WorkManager')
 check('WebM usa duração e legenda do segmento ativo', 'scene.durationMs' in app and 'activeSceneSegment' in app and 'captionText' in app, 'browser renderer follows per-scene timing and active speech text')
-check('Canvas antigo tem fallback para roundRect', "typeof ctx.roundRect==='function'" in app and 'ctx.rect(x,y,w,h,r)' in app, 'roundRect fallback for older Android WebView')
+check('Canvas antigo tem fallback para roundRect', "typeof ctx.roundRect==='function'" in app and 'ctx.rect(x,y,w,h)' in app, 'roundRect fallback for older Android WebView')
 check('Elenco remove falantes que não aparecem mais', 'oldSpeakerNames' in app and 'allSpeakers' in app and 'parse(text,[],nativeVoices)' in app, 'speaker roster is rebuilt from all remaining scenes')
 check('Salvamento reage ao pagehide e tem debounce curto', "addEventListener('pagehide'" in app and 'saveProject,150' in app, 'page lifecycle flush plus short autosave debounce')
 check('Personagem nativo acompanha a fala ativa', 'activeSpeaker(scene, sceneTimeMs)' in worker and 'frameCharacters' in worker, 'native renderer selects the active dialogue speaker')
