@@ -1,20 +1,28 @@
 const fs = require('fs');
 const vm = require('vm');
-const source = fs.readFileSync(require('path').join(__dirname, '..', 'story-parser.js'), 'utf8');
+const path = require('path');
+const source = fs.readFileSync(path.join(__dirname, '..', 'story-parser.js'), 'utf8');
 const context = { window: {}, globalThis: {} };
 vm.runInNewContext(source, context);
 const parser = context.window.HVTStoryParser;
-const result = parser.parse(`A chuva começou ao amanhecer.
-Felipe: Precisamos encontrar a saída!
-Naruto: Eu vou com você.
-
-A jornada finalmente começou.
-Felipe: Então vamos!`);
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-assert(result.scenes.length === 2, 'deve separar dois parágrafos em duas cenas');
-assert(result.characters.length === 2, 'deve identificar dois personagens');
-assert(result.scenes[0].dialogues.length === 2, 'deve extrair duas falas');
-assert(result.scenes[0].narration.includes('A chuva começou'), 'deve preservar narração');
-assert(result.scenes[1].dialogues[0].character === 'Felipe', 'deve associar a fala ao personagem');
-assert(result.scenes[0].dialogues[1].startMs > result.scenes[0].dialogues[0].startMs, 'deve escalonar falas na timeline');
-console.log('PASS | parser automático: cenas, personagens, diálogos, narração e horários');
+const result = parser.parse(
+  'A chuva começou.\nFelipe De Souza: Vamos começar!\nNaruto: Estou pronto.\nA equipe seguiu em frente.\n\nMaria Da Silva: Cheguei!',
+  [{ name: 'Felipe De Souza', description: 'Personagem salvo', color: '#123456', voice: 'pt-BR' }]
+);
+assert(result.scenes.length === 2, 'parágrafos separados devem gerar cenas');
+assert(result.scenes[0].segments.length === 4, 'cada narração e diálogo deve ser preservado em segmentos');
+assert(result.scenes[0].segments[0].type === 'narration', 'narração inicial deve permanecer primeiro');
+assert(result.scenes[0].segments[1].character === 'Felipe De Souza', 'sobrenome com De deve ser aceito');
+assert(result.scenes[0].segments[2].character === 'Naruto', 'diálogo seguinte deve permanecer na ordem');
+assert(result.scenes[0].segments[3].type === 'narration', 'narração final deve permanecer depois dos diálogos');
+assert(result.scenes[0].segments[0].startMs < result.scenes[0].segments[1].startMs, 'horários devem respeitar a ordem do texto');
+assert(result.scenes[0].dialogues.length === 2, 'lista compatível de diálogos deve continuar disponível');
+assert(result.scenes[0].narration.includes('A chuva começou'), 'campo legado de narração deve continuar disponível');
+assert(result.characters.some(c => c.name === 'Felipe De Souza'), 'personagem salvo deve ser preservado');
+assert(parser.validSpeaker('Maria Da Silva'), 'nome brasileiro com Da deve ser aceito');
+assert(parser.validSpeaker('João Dos Santos'), 'nome brasileiro com Dos deve ser aceito');
+assert(!parser.validSpeaker('Cena 1'), 'Cena 1 não pode virar personagem');
+assert(!parser.validSpeaker('Nota'), 'Nota não pode virar personagem');
+assert(!parser.validSpeaker('Depois'), 'marcador de frase não pode virar personagem');
+console.log('PASS | parser: ordem de segmentos, nomes brasileiros completos, compatibilidade e anti-rótulos');
