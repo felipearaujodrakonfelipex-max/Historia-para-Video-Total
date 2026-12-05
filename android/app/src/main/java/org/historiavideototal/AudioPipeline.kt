@@ -24,7 +24,7 @@ internal class AudioPipeline(private val context: Context) {
         private const val MIME_AAC = "audio/mp4a-latm"
     }
 
-    data class Speech(val text: String, val startMs: Long, val voiceName: String?, val rate: Float = 1f, val volume: Float = 1f)
+    data class Speech(val text: String, val startMs: Long, val voiceName: String?, val rate: Float = 1f, val volume: Float = 1f, val speakerKey: String = "narrator")
 
     /** Check memory before spending time rendering video for an episode whose PCM cannot fit. */
     fun validateMemoryBudget(durationMs: Long): Long {
@@ -141,7 +141,8 @@ internal class AudioPipeline(private val context: Context) {
                         startMs,
                         voice,
                         segment.optDouble("rate", 1.0).toFloat(),
-                        segment.optDouble("volume", 1.0).toFloat()
+                        segment.optDouble("volume", 1.0).toFloat(),
+                        if (type == "dialogue") characterName else "narrator"
                     )
                 }
             } else {
@@ -157,7 +158,8 @@ internal class AudioPipeline(private val context: Context) {
                         safeAdd(base, dialogue.optLong("startMs", 0L).coerceAtLeast(0L)),
                         voice,
                         dialogue.optDouble("rate", 1.0).toFloat(),
-                        dialogue.optDouble("volume", 1.0).toFloat()
+                        dialogue.optDouble("volume", 1.0).toFloat(),
+                        dialogue.optString("character", "").ifBlank { "narrator" }
                     )
                 }
                 val narration = scene.optString("narration", "").trim()
@@ -229,10 +231,18 @@ internal class AudioPipeline(private val context: Context) {
                 val selectedVoice = if (!voiceName.isNullOrBlank()) {
                     availablePtVoices.firstOrNull { it.name.equals(voiceName, true) }
                 } else null
-                val fallbackVoice = if (availablePtVoices.isNotEmpty()) {
-                    availablePtVoices[speechIndex % availablePtVoices.size]
-                } else null
-                (selectedVoice ?: fallbackVoice)?.let { tts.voice = it }
+                // Keep the same voice for every line spoken by the same character.
+                // The previous speechIndex-based fallback changed voices on every line,
+                // including narration, even when the character had no explicit voice set.
+                val speakerKey = speech.speakerKey.trim().ifBlank { "narrator" }.lowercase(Locale.ROOT)
+                val fallbackIndex = if (availablePtVoices.isEmpty()) -1
+                    else (speakerKey.hashCode() and Int.MAX_VALUE) % availablePtVoices.size
+                val fallbackVoice = availablePtVoices.getOrNull(fallbackIndex)
+                val chosenVoice = selectedVoice ?: fallbackVoice
+                    ?: throw IllegalStateException("Nenhuma voz local em português está disponível para a fala.")
+                if (tts.setVoice(chosenVoice) != TextToSpeech.SUCCESS) {
+                    throw IllegalStateException("Não foi possível selecionar a voz local para ${speech.speakerKey}.")
+                }
                 val normalizedRate = speech.rate.coerceIn(0.5f, 2f)
                 tts.setSpeechRate(normalizedRate)
 
