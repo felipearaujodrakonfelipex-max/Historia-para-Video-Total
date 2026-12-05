@@ -38,6 +38,7 @@ check('Arquivos web sincronizados com APK', app == asset_app and story_parser ==
 check('Service worker inclui parser offline', './story-parser.js' in service_worker and "request.mode === 'navigate'" in service_worker, 'parser is cached and failed subresources do not receive HTML fallback')
 check('Projetos locais não se sobrescrevem', 'createProjectId()' in app and 'projectPicker' in app and 'projectPicker' in (root/'index.html').read_text(), 'new/imported projects receive distinct IDs and can be reopened')
 check('Recuperação por etapas validadas', 'episode-work/$id' in worker and 'video-complete' in worker and 'audio-complete' in worker and 'containsTrack' in worker, 'reuses completed video/audio stages after worker process restart; not per-scene resume')
+check('Checkpoint exige amostra legível', 'extractor.readSampleData(sample, 0) > 0' in worker, 'corrupt or empty media stages are not reused')
 check('Parser automático de roteiro', 'HVTStoryParser.parse' in app and 'dialogues.push' in story_parser and 'narration' in story_parser, 'speaker-colon lines become dialogue; remaining lines become narration')
 check('Movimento procedural multi-personagem', 'drawAnimatedCharacter' in worker and 'drawLine' in worker and 'characters.length().coerceAtMost(3)' in worker, 'simple procedural body motion for up to three cast members')
 check('Exportação MediaStore', 'MediaStore.Video.Media' in worker and 'publishToGallery' in worker, 'gallery export')
