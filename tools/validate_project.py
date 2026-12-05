@@ -44,6 +44,7 @@ check('Parser e timeline concordam em falas longas', 'splitSpeechText' in story_
 check('WAV valida limites RIFF', 'chunkEnd > bytes.size' in audio and 'channels !in 1..8' in audio, 'malformed or oversized WAV chunks are rejected')
 check('MP4 só aparece na galeria após cópia', 'MediaStore.Video.Media.IS_PENDING' in worker and 'put(MediaStore.Video.Media.IS_PENDING, 0)' in worker, 'MediaStore pending flag protects partial exports')
 check('Surface do encoder é liberada', 'inputSurface?.release()' in worker, 'native rendering releases the input Surface')
+check('Surface do encoder usa Canvas acelerado', 'surface.lockHardwareCanvas()' in worker, 'MediaCodec input surface uses hardware-accelerated drawing')
 check('Renderizador WebM libera captura em erro', 'renderFailed' in app and 'stream.getTracks().forEach(track=>track.stop())' in app, 'browser capture tracks are stopped on failures')
 check('APK não solicita internet', 'android.permission.INTERNET' not in manifest and 'android:allowBackup="false"' in manifest, 'offline app does not request network or automatic app-data backup')
 check('Permissão de serviço foreground', 'FOREGROUND_SERVICE' in manifest, 'foreground render service')
