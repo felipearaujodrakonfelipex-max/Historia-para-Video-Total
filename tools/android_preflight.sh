@@ -19,11 +19,15 @@ else
   missing=1
 fi
 
-if [[ -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME" ]]; then SDK="$ANDROID_HOME"
-elif [[ -n "${ANDROID_SDK_ROOT:-}" && -d "$ANDROID_SDK_ROOT" ]]; then SDK="$ANDROID_SDK_ROOT"
-else SDK=''; fi
-if [[ -n "$SDK" && -d "$SDK/platforms/android-35" ]]; then
-  printf 'OK   Android SDK         %s\n' "$SDK"
+SDK=''
+for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+  if [[ -n "$candidate" && -d "$candidate/platforms/android-35" ]]; then
+    SDK="$candidate"
+    break
+  fi
+done
+if [[ -n "$SDK" ]]; then
+  printf 'OK   Android SDK         %s\\n' "$SDK"
 else
   echo 'FALTA Android SDK       Android SDK Platform 35 não configurado'
   missing=1
