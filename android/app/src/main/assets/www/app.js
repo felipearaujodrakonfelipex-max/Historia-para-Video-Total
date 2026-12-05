@@ -285,7 +285,7 @@ $('renderVideo').addEventListener('click',async()=>{
   const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
   const stream=canvas.captureStream(24);let mime='video/webm;codecs=vp9';if(!MediaRecorder.isTypeSupported(mime))mime='video/webm';
   let recorder;
-  try{recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:quality===720?3500000:1800000)}
+  try{recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:quality===720?3500000:1800000})}
   catch(e){stream.getTracks().forEach(track=>track.stop());finishError('Não foi possível iniciar a gravação neste navegador.');return}
   const chunks=[];
   let renderFailed=false;
