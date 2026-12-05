@@ -28,6 +28,7 @@ check('Mux de áudio e vídeo', 'muxAudioVideo' in audio and 'copySamplesInterle
 check('Validação estrita de faixas finais', 'MediaExtractor' in worker and 'MediaFormat.MIMETYPE_VIDEO_AVC' in worker and 'audio/mp4a-latm' in worker and 'differenceMs > 1000L' in worker, 'exact H.264/AAC MIME, readable samples and duration tolerance')
 check('Timeline compartilhada', 'EpisodeTimeline.build' in worker and 'EpisodeTimeline.build' in audio, 'common scene timing')
 check('Áudio consome segmentos ordenados', 'optJSONArray("segments")' in audio and 'segment.optLong("startMs"' in audio, 'ordered parser segments reach TTS scheduling')
+check('PTS do AAC alinhado ao primeiro frame', 'presentationOffsetUs' in audio and 'firstTrackSampleTimeUs(videoFile' in worker, 'audio track begins at the video track timestamp origin')
 check('Legendas consomem segmentos ordenados', 'optJSONArray("segments")' in worker and 'segment.optLong("startMs"' in worker, 'captions follow the same scene timeline as audio')
 check('Payload grande fora do WorkManager Data', 'KEY_PAYLOAD_FILE' in main and 'FileOutputStream' in main and 'getString(KEY_PAYLOAD_FILE)' in worker, 'JSON is persisted privately and only a small path is passed to WorkManager')
 check('Ponte WebView restrita à página local', 'allowUniversalAccessFromFileURLs = false' in main and 'allowFileAccessFromFileURLs = false' in main and 'shouldOverrideUrlLoading' in main, 'external navigation is blocked and file-origin cross-access is disabled')
