@@ -26,7 +26,7 @@ internal class AudioPipeline(private val context: Context) {
 
     data class Speech(val text: String, val startMs: Long, val voiceName: String?, val rate: Float = 1f, val volume: Float = 1f)
 
-    fun render(payload: org.json.JSONObject, durationMs: Long, output: File) {
+    fun render(payload: org.json.JSONObject, durationMs: Long, output: File, presentationOffsetUs: Long = 0L) {
         val tts = createTts()
         val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}").apply { mkdirs() }
         try {
@@ -62,7 +62,7 @@ internal class AudioPipeline(private val context: Context) {
                     }
                 }
             }
-            encodeAac(pcm, output)
+            encodeAac(pcm, output, presentationOffsetUs)
         } finally {
             try { tts.stop(); tts.shutdown() } catch (_: Exception) {}
             temp.deleteRecursively()
@@ -319,7 +319,7 @@ internal class AudioPipeline(private val context: Context) {
         return output
     }
 
-    private fun encodeAac(pcm: ByteArray, output: File) {
+    private fun encodeAac(pcm: ByteArray, output: File, presentationOffsetUs: Long) {
         val format = MediaFormat.createAudioFormat(MIME_AAC, SAMPLE_RATE, CHANNELS).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 96000)
@@ -332,7 +332,7 @@ internal class AudioPipeline(private val context: Context) {
         var inputOffset = 0
         var inputEos = false
         var outputEos = false
-        var ptsUs = 0L
+        var ptsUs = presentationOffsetUs.coerceAtLeast(0L)
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
