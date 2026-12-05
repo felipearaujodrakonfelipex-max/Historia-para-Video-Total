@@ -1,9 +1,12 @@
 package org.historiavideototal
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.Bundle
+import android.os.Build
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -70,11 +73,23 @@ class NativeVideoBridge(private val activity: Activity) {
     companion object {
         private const val MAX_PAYLOAD_BYTES = 24 * 1024 * 1024
         private const val INPUT_DIRECTORY = "episode-input"
+        private const val REQUEST_STORAGE_PERMISSION = 4201
     }
 
     @JavascriptInterface
     fun startEpisode(payload: String): String {
         var inputFile: File? = null
+        if (Build.VERSION.SDK_INT <= 28 &&
+            activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            activity.runOnUiThread {
+                activity.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE_PERMISSION)
+            }
+            return JSONObject()
+                .put("ok", false)
+                .put("error", "Autorize o armazenamento e toque em Renderizar novamente.")
+                .toString()
+        }
         return try {
             val bytes = payload.toByteArray(Charsets.UTF_8)
             require(bytes.isNotEmpty() && bytes.size <= MAX_PAYLOAD_BYTES) {
