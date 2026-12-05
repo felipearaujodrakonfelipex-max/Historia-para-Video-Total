@@ -14,7 +14,7 @@
     const limit = Math.max(1, maxChars);
     const chunks = [];
     let current = '';
-    for (const word of String(text || '').trim().split(/\\s+/).filter(Boolean)) {
+    for (const word of String(text || '').trim().split(/\s+/).filter(Boolean)) {
       if (word.length > limit) {
         if (current) { chunks.push(current); current = ''; }
         for (let offset = 0; offset < word.length; offset += limit) chunks.push(word.slice(offset, offset + limit));
@@ -32,7 +32,7 @@
   }
   function estimateSpeechMs(text) {
     const clean = String(text || '').trim();
-    const words = clean.split(/\\s+/).filter(Boolean).length;
+    const words = clean.split(/\s+/).filter(Boolean).length;
     const chunks = Math.max(1, splitSpeechText(clean).length);
     return Math.max(900, Math.ceil(words / 1.8 * 1000) + chunks * 900);
   }
