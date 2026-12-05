@@ -10,7 +10,6 @@ import android.media.MediaExtractor
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -168,6 +167,18 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(183,243,240); textSize = width * .022f; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD) }
             val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = width * .027f; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL) }
             val shape = Paint(Paint.ANTI_ALIAS_FLAG)
+            val palettes = arrayOf(
+                intArrayOf(Color.rgb(22,38,65), Color.rgb(72,58,101), Color.rgb(19,42,64)),
+                intArrayOf(Color.rgb(25,57,57), Color.rgb(46,88,94), Color.rgb(17,39,52)),
+                intArrayOf(Color.rgb(66,38,49), Color.rgb(103,60,75), Color.rgb(35,29,55)),
+                intArrayOf(Color.rgb(45,45,75), Color.rgb(77,74,115), Color.rgb(20,34,60))
+            )
+            val backgrounds: Array<android.graphics.Shader> = Array(palettes.size) { index ->
+                android.graphics.LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(), palettes[index], null,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            }
             val startNs = System.nanoTime()
 
             for (sceneIndex in 0 until scenes.length()) {
@@ -182,7 +193,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
-                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, characters, character, characterColor, captions, paint, small, body, shape)
+                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, backgrounds, characters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
                     }
@@ -296,41 +307,43 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
 
     private fun drawFrame(
         c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, frame: Int, text: String, captionText: String,
-        characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
+        backgrounds: Array<android.graphics.Shader>, characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
         titlePaint: Paint, smallPaint: Paint, bodyPaint: Paint, p: Paint
     ) {
         val phase = frame / 24f
-        val palettes = arrayOf(
-            intArrayOf(Color.rgb(22,38,65), Color.rgb(72,58,101), Color.rgb(19,42,64)),
-            intArrayOf(Color.rgb(25,57,57), Color.rgb(46,88,94), Color.rgb(17,39,52)),
-            intArrayOf(Color.rgb(66,38,49), Color.rgb(103,60,75), Color.rgb(35,29,55)),
-            intArrayOf(Color.rgb(45,45,75), Color.rgb(77,74,115), Color.rgb(20,34,60))
-        )
-        val palette = palettes[sceneIndex % palettes.size]
-        val bg = android.graphics.LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), palette, null, android.graphics.Shader.TileMode.CLAMP)
-        // Slow horizontal camera drift gives each scene subtle motion.
-        c.save(); c.translate((kotlin.math.sin(phase * .18f) * w * .012f).toFloat(), 0f)
-        p.shader = bg; c.drawRect(-w * .02f, 0f, w * 1.02f, h.toFloat(), p); p.shader = null
+        // The hardware Canvas requires a complete frame; the expanded background
+        // also covers the edges while the camera drifts horizontally.
+        c.save()
+        c.translate((kotlin.math.sin(phase * .18f) * w * .012f).toFloat(), 0f)
+        p.alpha = 255
+        p.shader = backgrounds[sceneIndex % backgrounds.size]
+        c.drawRect(-w * .02f, 0f, w * 1.02f, h.toFloat(), p)
+        p.shader = null
         p.color = Color.argb(60, 180, 145, 255)
         c.drawCircle(w*.78f,h*.28f,min(w,h)*(.19f + .012f*kotlin.math.sin(phase*2)),p)
         val count = characters.length().coerceAtMost(3)
-        if (count == 0) drawAnimatedCharacter(c, p, character, characterColor, w*.24f, h*.56f, phase, w, h)
-        else for (i in 0 until count) {
-            val item = characters.optJSONObject(i) ?: JSONObject()
-            val name = item.optString("name", "P").take(1).ifBlank { "P" }
-            val color = try { Color.parseColor(item.optString("color", "#9b8cff")) } catch (_: Exception) { Color.rgb(155,140,255) }
-            val x = w * (if (count == 1) .24f else .19f + i * .19f)
-            drawAnimatedCharacter(c, p, name, color, x, h*.56f, phase + i*.8f, w, h)
+        if (count == 0) {
+            drawAnimatedCharacter(c, p, character, characterColor, w*.24f, h*.56f, phase, w, h)
+        } else {
+            for (i in 0 until count) {
+                val item = characters.optJSONObject(i) ?: JSONObject()
+                val name = item.optString("name", "P").take(1).ifBlank { "P" }
+                val color = try { Color.parseColor(item.optString("color", "#9b8cff")) } catch (_: Exception) { Color.rgb(155,140,255) }
+                val x = w * (if (count == 1) .24f else .19f + i * .19f)
+                drawAnimatedCharacter(c, p, name, color, x, h*.56f, phase + i*.8f, w, h)
+            }
         }
         c.restore()
         c.drawText("CENA ${sceneIndex+1} / $total",w*.42f,h*.28f,smallPaint)
         drawWrapped(c, text, w*.42f,h*.40f,w*.51f,titlePaint,3)
         if (captions) {
-            p.color = Color.argb(205,4,8,18); c.drawRoundRect(RectF(w*.07f,h*.79f,w*.93f,h*.94f),14f,14f,p)
+            p.color = Color.argb(205,4,8,18)
+            c.drawRoundRect(w*.07f,h*.79f,w*.93f,h*.94f,14f,14f,p)
             drawWrapped(c,captionText,w*.11f,h*.835f,w*.78f,bodyPaint,2)
         }
-        // Timeline indicator
-        p.color = Color.argb(170,255,255,255); c.drawRect(0f,h-5f,w*(sceneIndex + (frame/24f)/total.coerceAtLeast(1))/total.coerceAtLeast(1),h.toFloat(),p)
+        p.color = Color.argb(170,255,255,255)
+        val progress = (sceneIndex + (frame/24f)/total.coerceAtLeast(1)) / total.coerceAtLeast(1)
+        c.drawRect(0f,h-5f,w*progress,h.toFloat(),p)
     }
 
     private fun drawAnimatedCharacter(c: Canvas, p: Paint, initial: String, color: Int, x: Float, baseY: Float, phase: Float, w: Int, h: Int) {
@@ -344,11 +357,11 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         c.drawLine(x, baseY + unit*.35f, x - unit*.30f, baseY + unit*1.08f + bob, p)
         c.drawLine(x, baseY + unit*.35f, x + unit*.30f, baseY + unit*1.08f + bob, p)
         p.style = Paint.Style.FILL; p.color = color
-        c.drawRoundRect(RectF(x-unit*.40f,baseY-unit*.55f+bob,x+unit*.40f,baseY+unit*.48f+bob),unit*.22f,unit*.22f,p)
+        c.drawRoundRect(x-unit*.40f,baseY-unit*.55f+bob,x+unit*.40f,baseY+unit*.48f+bob,unit*.22f,unit*.22f,p)
         p.color = Color.rgb(241,218,198); c.drawCircle(headX,headY,unit*.48f,p)
         p.color = Color.rgb(35,27,39); c.drawCircle(headX-unit*.16f,headY-unit*.04f,unit*.045f,p); c.drawCircle(headX+unit*.16f,headY-unit*.04f,unit*.045f,p)
         p.style = Paint.Style.STROKE; p.strokeWidth = unit*.035f; p.color = Color.rgb(110,55,65)
-        c.drawArc(RectF(headX-unit*.12f,headY+unit*.06f,headX+unit*.12f,headY+unit*.22f),0f,180f,false,p)
+        c.drawArc(headX-unit*.12f,headY+unit*.06f,headX+unit*.12f,headY+unit*.22f,0f,180f,false,p)
         p.style = Paint.Style.FILL; p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER; p.textSize = unit*.34f
         c.drawText(initial,headX,headY-unit*.62f,p); p.textAlign = Paint.Align.LEFT
         p.style = Paint.Style.FILL
