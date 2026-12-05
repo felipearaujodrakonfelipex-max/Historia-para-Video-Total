@@ -148,7 +148,7 @@ class NativeVideoBridge(private val activity: Activity) {
     fun openVideo(uriText: String) {
         try {
             val uri = Uri.parse(uriText)
-            if (uri.scheme != "content") return
+            if (uri.scheme != "content" || uri.authority != "media") return
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "video/mp4")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
