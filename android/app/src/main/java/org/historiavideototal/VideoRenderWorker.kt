@@ -152,6 +152,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var inputSurface: android.view.Surface? = null
         var trackIndex = -1
         var outputEos = false
         var frameIndex = 0L
@@ -159,7 +160,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val totalFrames = frameCounts.sum().coerceAtLeast(1)
         try {
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val inputSurface = encoder.createInputSurface()
+            val surface = encoder.createInputSurface()
+            inputSurface = surface
             encoder.start()
             muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val info = MediaCodec.BufferInfo()
@@ -179,11 +181,11 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val hasOrderedSegments = (scene.optJSONArray("segments")?.length() ?: 0) > 0
                     val hasLegacySpeech = (scene.optJSONArray("dialogues")?.length() ?: 0) > 0 || scene.optString("narration", "").isNotBlank()
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
-                    val canvas: Canvas = inputSurface.lockCanvas(null)
+                    val canvas: Canvas = surface.lockCanvas(null)
                     try {
                         drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, characters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
-                        inputSurface.unlockCanvasAndPost(canvas)
+                        surface.unlockCanvasAndPost(canvas)
                     }
                     frameIndex++
                     drainEncoder(encoder, muxer, info, false) { index -> if (!muxerStarted) { trackIndex = muxer!!.addTrack(index); muxer!!.start(); muxerStarted = true } }
@@ -206,7 +208,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             if (!muxerStarted || trackIndex < 0 || file.length() < 1024) throw IllegalStateException("Arquivo MP4 não foi finalizado corretamente")
         } finally {
             try { encoder.stop() } catch (_: Exception) {}
-            encoder.release()
+            try { inputSurface?.release() } catch (_: Exception) {}
+            try { encoder.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             muxer?.release()
         }
