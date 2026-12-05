@@ -310,7 +310,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val bg = android.graphics.LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), palette, null, android.graphics.Shader.TileMode.CLAMP)
         // Slow horizontal camera drift gives each scene subtle motion.
         c.save(); c.translate((kotlin.math.sin(phase * .18f) * w * .012f).toFloat(), 0f)
-        p.shader = bg; c.drawRect(0f,0f,w.toFloat(),h.toFloat(),p); p.shader = null
+        p.shader = bg; c.drawRect(-w * .02f, 0f, w * 1.02f, h.toFloat(), p); p.shader = null
         p.color = Color.argb(60, 180, 145, 255)
         c.drawCircle(w*.78f,h*.28f,min(w,h)*(.19f + .012f*kotlin.math.sin(phase*2)),p)
         val count = characters.length().coerceAtMost(3)
