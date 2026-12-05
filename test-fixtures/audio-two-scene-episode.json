@@ -34,7 +34,36 @@
           "startMs": 3800
         }
       ],
-      "narration": "Ao amanhecer, Lia encontra Noah na entrada da cidade."
+      "narration": "Ao amanhecer, Lia encontra Noah na entrada da cidade.",
+      "segments": [
+        {
+          "type": "narration",
+          "text": "Ao amanhecer, Lia encontra Noah na entrada da cidade.",
+          "startMs": 0,
+          "durationMs": 6000
+        },
+        {
+          "type": "dialogue",
+          "character": "Lia",
+          "text": "Noah, finalmente encontrei você!",
+          "startMs": 6250,
+          "durationMs": 4000
+        },
+        {
+          "type": "dialogue",
+          "character": "Noah",
+          "text": "Lia! Pensei que você não viria.",
+          "startMs": 10500,
+          "durationMs": 4000
+        },
+        {
+          "type": "narration",
+          "text": "A conversa termina com os dois prontos para partir.",
+          "startMs": 14750,
+          "durationMs": 3500
+        }
+      ],
+      "durationMs": 18250
     },
     {
       "title": "A jornada",
@@ -46,7 +75,29 @@
           "startMs": 400
         }
       ],
-      "narration": "Juntos, eles seguem rumo a uma nova aventura."
+      "narration": "Juntos, eles seguem rumo a uma nova aventura.",
+      "segments": [
+        {
+          "type": "narration",
+          "text": "Juntos, eles seguem rumo a uma nova aventura.",
+          "startMs": 0,
+          "durationMs": 4500
+        },
+        {
+          "type": "dialogue",
+          "character": "Lia",
+          "text": "Nossa aventura começa agora.",
+          "startMs": 4750,
+          "durationMs": 3500
+        },
+        {
+          "type": "narration",
+          "text": "Os dois partem em direção ao horizonte.",
+          "startMs": 8500,
+          "durationMs": 3500
+        }
+      ],
+      "durationMs": 12000
     }
   ]
 }
