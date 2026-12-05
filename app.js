@@ -205,7 +205,15 @@ function renderScenes(){
 }
 function selectScene(i){if(!scenes.length)return;sceneIndex=Math.max(0,Math.min(i,scenes.length-1));renderScenes();updatePreview();}
 function rebuildSceneContent(scene,text){
-  const parsed=window.HVTStoryParser.parse(text,characters,nativeVoices);
+  const oldSpeakerNames=new Set();
+  for(const item of scenes){
+    const parsedOld=window.HVTStoryParser.parse(item.text||'',[],nativeVoices);
+    for(const character of parsedOld.characters)oldSpeakerNames.add(String(character.name).toLocaleLowerCase('pt-BR'));
+  }
+  const previousCharacters=normalizeCharacterList(characters);
+  const previousByName=new Map(previousCharacters.map(item=>[item.name.toLocaleLowerCase('pt-BR'),item]));
+  const manualCharacters=previousCharacters.filter(item=>!oldSpeakerNames.has(item.name.toLocaleLowerCase('pt-BR')));
+  const parsed=window.HVTStoryParser.parse(text,[],nativeVoices);
   const segments=[];
   let offset=0;
   for(const parsedScene of parsed.scenes){
@@ -221,7 +229,15 @@ function rebuildSceneContent(scene,text){
   }));
   scene.narration=segments.filter(item=>item.type==='narration').map(item=>item.text).join(' ').trim();
   scene.durationMs=Math.max(1000,offset);
-  characters=parsed.characters;
+  const allSpeakers=new Map();
+  for(const item of scenes){
+    const parsedScene=window.HVTStoryParser.parse(item.text||'',[],nativeVoices);
+    for(const found of parsedScene.characters){
+      const key=found.name.toLocaleLowerCase('pt-BR');
+      allSpeakers.set(key,previousByName.get(key)||found);
+    }
+  }
+  characters=normalizeCharacterList([...manualCharacters,...allSpeakers.values()]);
 }
 $('saveScene').addEventListener('click',()=>{
   if(!scenes[sceneIndex])return;
@@ -240,14 +256,36 @@ function renderCharacters(){
   $('characterList').querySelectorAll('[data-remove]').forEach(b=>b.addEventListener('click',()=>{characters.splice(Number(b.dataset.remove),1);renderCharacters();updatePreview();scheduleSave()}));
 }
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function activeSceneSegment(scene,timeMs){
+  if(!scene)return null;
+  const source=Array.isArray(scene.segments)&&scene.segments.length?scene.segments:
+    (Array.isArray(scene.dialogues)?scene.dialogues:[]);
+  let selected=null,selectedStart=-1;
+  for(const item of source){
+    if(!item||typeof item.text!=='string'||!item.text.trim())continue;
+    const start=Math.max(0,Number(item.startMs)||0);
+    const duration=Math.max(1,Number(item.durationMs)||window.HVTStoryParser.estimateSpeechMs(item.text));
+    if(start<=timeMs&&timeMs<start+duration&&start>=selectedStart){selected=item;selectedStart=start;}
+  }
+  if(selected)return selected;
+  if(!source.length&&scene.narration)return {type:'narration',text:scene.narration};
+  return null;
+}
+function characterForSegment(segment){
+  if(!segment||!segment.character)return characters[0]||null;
+  const wanted=String(segment.character).trim().toLocaleLowerCase('pt-BR');
+  return characters.find(item=>String(item.name||'').trim().toLocaleLowerCase('pt-BR')===wanted)||characters[0]||null;
+}
 function updatePreview(){
   const s=scenes[sceneIndex];
   const sceneText=String(s?.text||'');
   $('scenePosition').textContent=scenes.length?`${sceneIndex+1} / ${scenes.length}`:'0 / 0';
   $('previewLabel').textContent=`CENA ${String(sceneIndex+1).padStart(2,'0')}`;
   $('previewTitle').textContent=s?(sceneText.split(/[.!?]/)[0].slice(0,70)||'Cena'):'Seu episódio começa aqui';
-  $('previewSubtitle').textContent=s?sceneText.slice(0,170):'Organize sua história para visualizar as cenas.';
-  const c=characters[0];$('sceneCharacter').textContent=c?String(c.name||'?').charAt(0).toUpperCase():'H';
+  const segment=activeSceneSegment(s,0);
+  $('previewSubtitle').textContent=segment?.text?String(segment.text).slice(0,170):(s?sceneText.slice(0,170):'Organize sua história para visualizar as cenas.');
+  const c=characterForSegment(segment);
+  $('sceneCharacter').textContent=c?String(c.name||'?').charAt(0).toUpperCase():'H';
   $('sceneCharacter').style.background=c?c.color:'linear-gradient(145deg,#a18cff,#70d8dc)';
 }
 $('prevScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex-1+scenes.length)%scenes.length;updatePreview()}});
@@ -257,16 +295,20 @@ $('readStory').addEventListener('click',()=>{
   if(!('speechSynthesis' in window)){alert('Este navegador não oferece síntese de voz.');return}
   speechSynthesis.cancel();const utter=new SpeechSynthesisUtterance(text);utter.lang='pt-BR';speechSynthesis.speak(utter);
 });
-function canvasRoundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
-function drawFrame(ctx,w,h,scene,i,total,caption){
+function canvasRoundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  if(typeof ctx.roundRect==='function')ctx.roundRect(x,y,w,h,r);
+  else ctx.rect(x,y,w,h);
+}
+function drawFrame(ctx,w,h,scene,i,total,captionText,activeCharacter){
   const g=ctx.createLinearGradient(0,0,w,h);g.addColorStop(0,'#172844');g.addColorStop(.55,'#4a3c68');g.addColorStop(1,'#142b42');ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
   const glow=ctx.createRadialGradient(w*.76,h*.25,5,w*.76,h*.25,w*.55);glow.addColorStop(0,'rgba(174,137,255,.45)');glow.addColorStop(1,'rgba(174,137,255,0)');ctx.fillStyle=glow;ctx.fillRect(0,0,w,h);
   ctx.fillStyle='rgba(255,255,255,.12)';for(let n=0;n<24;n++){let x=(n*173+i*31)%w,y=(n*97+i*17)%h;ctx.beginPath();ctx.arc(x,y,2+(n%3),0,Math.PI*2);ctx.fill()}
-  const ch=characters[0];const color=ch?ch.color:'#9b8cff';ctx.fillStyle=color;ctx.beginPath();ctx.arc(w*.23,h*.48,Math.min(w,h)*.105,0,Math.PI*2);ctx.fill();
+  const ch=activeCharacter||characters[0];const color=ch?ch.color:'#9b8cff';ctx.fillStyle=color;ctx.beginPath();ctx.arc(w*.23,h*.48,Math.min(w,h)*.105,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#11182a';ctx.beginPath();ctx.arc(w*.23,h*.48,Math.min(w,h)*.07,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#f5f4ff';ctx.textAlign='left';ctx.font=`700 ${Math.round(w*.023)}px system-ui`;ctx.fillText(`CENA ${String(i+1).padStart(2,'0')} / ${total}`,w*.42,h*.28);
   ctx.font=`800 ${Math.round(w*.042)}px system-ui`;wrapText(ctx,scene.text,w*.42,h*.40,w*.51,Math.round(w*.052),3);
-  if(caption){ctx.fillStyle='rgba(4,8,18,.76)';canvasRoundRect(ctx,w*.08,h*.79,w*.84,h*.13,14);ctx.fill();ctx.fillStyle='white';ctx.textAlign='center';ctx.font=`600 ${Math.round(w*.022)}px system-ui`;wrapText(ctx,scene.text,w*.12,h*.835,w*.76,Math.round(w*.028),2)}
+  if(captionText){ctx.fillStyle='rgba(4,8,18,.76)';canvasRoundRect(ctx,w*.08,h*.79,w*.84,h*.13,14);ctx.fill();ctx.fillStyle='white';ctx.textAlign='center';ctx.font=`600 ${Math.round(w*.022)}px system-ui`;wrapText(ctx,captionText,w*.12,h*.835,w*.76,Math.round(w*.028),2)}
 }
 function wrapText(ctx,text,x,y,maxWidth,lineHeight,maxLines){
   const words=text.split(/\s+/);let line='',lines=0;
@@ -301,13 +343,24 @@ $('renderVideo').addEventListener('click',async()=>{
     stream.getTracks().forEach(track=>track.stop());
   };
   try{recorder.start(500)}catch(e){stream.getTracks().forEach(track=>track.stop());finishError('Não foi possível iniciar a gravação neste navegador.');return}
-  const seconds=Math.max(2,Number($('sceneSeconds').value));const totalMs=scenes.length*seconds*1000;const start=performance.now();let lastScene=-1;
+  const fallbackSeconds=Math.max(2,Number($('sceneSeconds').value)||2);
+  const sceneDurations=scenes.map(scene=>Math.max(1000,Number(scene.durationMs)||fallbackSeconds*1000));
+  const totalMs=sceneDurations.reduce((sum,value)=>sum+value,0);
+  const start=performance.now();let lastScene=-1;
   function frame(now){
-    if(!renderBusy)return;const elapsed=now-start;const idx=Math.min(scenes.length-1,Math.floor(elapsed/(seconds*1000)));
+    if(!renderBusy)return;
+    const elapsed=Math.min(totalMs,now-start);
+    let cursor=0,idx=sceneDurations.length-1,sceneTimeMs=0;
+    for(let n=0;n<sceneDurations.length;n++){
+      if(elapsed<cursor+sceneDurations[n]||n===sceneDurations.length-1){idx=n;sceneTimeMs=Math.max(0,elapsed-cursor);break;}
+      cursor+=sceneDurations[n];
+    }
     if(idx!==lastScene){lastScene=idx;$('progressText').textContent=`Renderizando cena ${idx+1} de ${scenes.length}`}
-    drawFrame(ctx,w,h,scenes[idx],idx,scenes.length,$('burnCaptions').checked);
+    const segment=activeSceneSegment(scenes[idx],sceneTimeMs);
+    const captionText=$('burnCaptions').checked?(segment?.text||''):'';
+    drawFrame(ctx,w,h,scenes[idx],idx,scenes.length,captionText,characterForSegment(segment));
     const pct=Math.min(99,Math.floor(elapsed/totalMs*100));$('progressPercent').textContent=pct+'%';$('progressBar').style.width=pct+'%';
-    if(elapsed>=totalMs){drawFrame(ctx,w,h,scenes[scenes.length-1],scenes.length-1,scenes.length,$('burnCaptions').checked);recorder.stop();return}
+    if(now-start>=totalMs){recorder.stop();return;}
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -319,7 +372,9 @@ $('episodeTitle').addEventListener('input',scheduleSave);
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden'&&!renderBusy){clearTimeout(saveTimer);saveProject();}
 });
-window.addEventListener('beforeunload',()=>{if(!renderBusy){clearTimeout(saveTimer);saveProject();}});
+window.addEventListener('pagehide',()=>{
+  if(!renderBusy){clearTimeout(saveTimer);saveProject();}
+});
 restoreProject();
 
 async function startNativeEpisode(){
@@ -329,7 +384,11 @@ async function startNativeEpisode(){
     const payload={title:$('episodeTitle').value.trim()||'Meu episódio',scenes,characters,
       secondsPerScene:Number($('sceneSeconds').value),height:Number($('videoQuality').value),
       captions:$('burnCaptions').checked};
-    const result=JSON.parse(AndroidVideo.startEpisode(JSON.stringify(payload)));
+    const serializedPayload=JSON.stringify(payload);
+    const payloadBytes=new TextEncoder().encode(serializedPayload).length;
+    if(payloadBytes>24*1024*1024)throw new Error('O roteiro excede o limite seguro de 24 MB.');
+    // NativeVideoBridge grava o JSON em arquivo privado antes de criar o WorkManager Data.
+    const result=JSON.parse(AndroidVideo.startEpisode(serializedPayload));
     if(!result.ok)throw new Error(result.error||'Não foi possível iniciar o motor nativo');
     const workId=result.workId;
     $('progressText').textContent='Renderização nativa iniciada';
