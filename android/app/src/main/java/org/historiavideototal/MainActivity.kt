@@ -144,7 +144,7 @@ class NativeVideoBridge(private val activity: Activity) {
                 try {
                     val list = org.json.JSONArray()
                     engine?.voices
-                        ?.filter { it.locale.language == "pt" }
+                        ?.filter { it.locale.language == "pt" && !it.isNetworkConnectionRequired }
                         ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
                         ?.forEach { voice ->
                             list.put(JSONObject().put("name", voice.name).put("locale", voice.locale.toLanguageTag()).put("quality", voice.quality))
