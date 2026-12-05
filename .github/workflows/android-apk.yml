@@ -63,6 +63,10 @@ jobs:
           node --check app.js
           node --check story-parser.js
           node --check sw.js
+          bash -n tools/android_preflight.sh
+          bash -n tools/build_android.sh
+          bash -n tools/test_timeline_kotlin.sh
+          python3 -m py_compile tools/validate_project.py
           cmp -s app.js android/app/src/main/assets/www/app.js
           cmp -s story-parser.js android/app/src/main/assets/www/story-parser.js
           cmp -s index.html android/app/src/main/assets/www/index.html
