@@ -194,7 +194,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
-                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, backgrounds, characters, character, characterColor, captions, paint, small, body, shape)
+                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, backgrounds, characters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
                     }
@@ -307,7 +307,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     private fun drawFrame(
-        c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, frame: Int, text: String, captionText: String,
+        c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, frame: Int, progressFraction: Float, text: String, captionText: String,
         backgrounds: Array<android.graphics.Shader>, characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
         titlePaint: Paint, smallPaint: Paint, bodyPaint: Paint, p: Paint
     ) {
@@ -343,8 +343,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             drawWrapped(c,captionText,w*.11f,h*.835f,w*.78f,bodyPaint,2)
         }
         p.color = Color.argb(170,255,255,255)
-        val progress = (sceneIndex + (frame/24f)/total.coerceAtLeast(1)) / total.coerceAtLeast(1)
-        c.drawRect(0f,h-5f,w*progress,h.toFloat(),p)
+        c.drawRect(0f,h-5f,w*progressFraction,h.toFloat(),p)
     }
 
     private fun drawAnimatedCharacter(c: Canvas, p: Paint, initial: String, color: Int, x: Float, baseY: Float, phase: Float, w: Int, h: Int) {
