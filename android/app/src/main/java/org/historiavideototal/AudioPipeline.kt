@@ -98,15 +98,15 @@ internal class AudioPipeline(private val context: Context) {
 
         val ready = engine ?: throw IllegalStateException("Mecanismo TTS indisponível")
         try {
+            val languageStatus = ready.setLanguage(Locale("pt", "BR"))
+            if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
+            }
             val hasLocalPortugueseVoice = ready.voices?.any {
                 it.locale.language == "pt" && !it.isNetworkConnectionRequired
             } == true
             if (!hasLocalPortugueseVoice) {
                 throw IllegalStateException("Não há voz portuguesa local instalada. Instale uma voz pt-BR offline nas configurações de síntese de voz do Android.")
-            }
-            val languageStatus = ready.setLanguage(Locale("pt", "BR"))
-            if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
-                throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
             }
             ready.setSpeechRate(1f)
             return ready
