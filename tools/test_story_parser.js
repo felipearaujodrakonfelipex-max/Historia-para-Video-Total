@@ -37,6 +37,10 @@ assert(oneParagraph.scenes[0].segments[0].type === 'dialogue', 'primeira fala de
 assert(oneParagraph.scenes[0].segments[1].type === 'narration', 'texto entre falas deve ser narração');
 assert(oneParagraph.scenes[0].segments[2].character === 'Naruto', 'última fala deve permanecer em terceiro lugar');
 
+const longSpeech = 'palavra '.repeat(1000);
+assert(parser.splitSpeechText(longSpeech).every(chunk => chunk.length <= 3500), 'falas longas devem ser divididas abaixo do limite seguro do TTS');
+assert(parser.splitSpeechText(longSpeech).join(' ').replace(/\\s+/g, ' ').trim() === longSpeech.trim(), 'dividir fala longa não pode perder palavras');
+assert(parser.estimateSpeechMs(longSpeech) >= Math.ceil(1000 / 1.8 * 1000) + parser.splitSpeechText(longSpeech).length * 900, 'estimativa deve reservar tempo para cada bloco TTS');
 const empty = parser.parse('   ');
 assert(empty.scenes.length === 0, 'texto vazio não pode criar cena fantasma');
 console.log('PASS | parser: ordem, timestamps, nomes completos, compatibilidade e parágrafo único');
