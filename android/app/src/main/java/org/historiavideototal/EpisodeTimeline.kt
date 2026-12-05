@@ -54,9 +54,40 @@ internal object EpisodeTimeline {
     fun totalDuration(timings: List<SceneTiming>): Long =
         timings.lastOrNull()?.let { safeAdd(it.startMs, it.durationMs) } ?: 0L
 
+    fun splitSpeechText(text: String, maxChars: Int = 3500): List<String> {
+        val limit = maxChars.coerceAtLeast(1)
+        val result = mutableListOf<String>()
+        var current = StringBuilder()
+        for (word in text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }) {
+            if (word.length > limit) {
+                if (current.isNotEmpty()) {
+                    result += current.toString()
+                    current = StringBuilder()
+                }
+                var offset = 0
+                while (offset < word.length) {
+                    val end = minOf(offset + limit, word.length)
+                    result += word.substring(offset, end)
+                    offset = end
+                }
+            } else if (current.isEmpty()) {
+                current.append(word)
+            } else if (current.length + 1 + word.length <= limit) {
+                current.append(' ').append(word)
+            } else {
+                result += current.toString()
+                current = StringBuilder(word)
+            }
+        }
+        if (current.isNotEmpty()) result += current.toString()
+        return result
+    }
+
     fun estimateMs(text: String): Long {
-        val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-        return maxOf(900L, ceil(words / 1.8 * 1000.0).toLong() + 900L)
+        val clean = text.trim()
+        val words = clean.split(Regex("\\s+")).count { it.isNotBlank() }
+        val chunks = splitSpeechText(clean).size.coerceAtLeast(1)
+        return maxOf(900L, ceil(words / 1.8 * 1000.0).toLong() + chunks * 900L)
     }
 
     private fun safeAdd(a: Long, b: Long): Long =
