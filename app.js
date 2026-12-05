@@ -175,7 +175,30 @@ function renderScenes(){
   if(scenes.length){$('editSceneNumber').textContent=`${sceneIndex+1} / ${scenes.length}`;$('editSceneText').value=scenes[sceneIndex]?.text||'';}
 }
 function selectScene(i){if(!scenes.length)return;sceneIndex=Math.max(0,Math.min(i,scenes.length-1));renderScenes();updatePreview();}
-$('saveScene').addEventListener('click',()=>{if(!scenes[sceneIndex])return;scenes[sceneIndex].text=$('editSceneText').value.trim();renderScenes();updatePreview();scheduleSave()});
+function rebuildSceneContent(scene,text){
+  const parsed=window.HVTStoryParser.parse(text,characters,nativeVoices);
+  const segments=[];
+  let offset=0;
+  for(const parsedScene of parsed.scenes){
+    for(const segment of parsedScene.segments||[]){
+      segments.push({...segment,startMs:offset+Math.max(0,Number(segment.startMs)||0)});
+    }
+    offset+=Math.max(1000,Number(parsedScene.durationMs)||0);
+  }
+  scene.text=text;
+  scene.segments=segments;
+  scene.dialogues=segments.filter(item=>item.type==='dialogue').map(item=>({
+    character:item.character,text:item.text,startMs:item.startMs,durationMs:item.durationMs
+  }));
+  scene.narration=segments.filter(item=>item.type==='narration').map(item=>item.text).join(' ').trim();
+  scene.durationMs=Math.max(1000,offset);
+  characters=parsed.characters;
+}
+$('saveScene').addEventListener('click',()=>{
+  if(!scenes[sceneIndex])return;
+  rebuildSceneContent(scenes[sceneIndex],$('editSceneText').value.trim());
+  renderScenes();renderCharacters();updatePreview();scheduleSave();
+});
 $('deleteScene').addEventListener('click',()=>{if(!scenes[sceneIndex])return;if(!confirm('Excluir esta cena?'))return;scenes.splice(sceneIndex,1);sceneIndex=Math.max(0,sceneIndex-1);renderScenes();updatePreview();scheduleSave()});
 $('addCharacter').addEventListener('click',()=>{
   const name=$('charName').value.trim(); if(!name){alert('Digite o nome do personagem.');return}
