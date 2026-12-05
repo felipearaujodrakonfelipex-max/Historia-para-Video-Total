@@ -1,4 +1,7 @@
 name: Android APK (Historia para Video Total 2.0)
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 on:
   workflow_dispatch:
