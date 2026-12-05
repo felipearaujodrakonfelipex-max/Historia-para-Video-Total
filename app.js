@@ -274,7 +274,10 @@ function finishError(msg){renderBusy=false;$('renderVideo').disabled=false;$('pr
 if('serviceWorker' in navigator && location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 $('episodeTitle').addEventListener('input',scheduleSave);
-window.addEventListener('beforeunload',()=>{if(!renderBusy)saveProject()});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'&&!renderBusy){clearTimeout(saveTimer);saveProject();}
+});
+window.addEventListener('beforeunload',()=>{if(!renderBusy){clearTimeout(saveTimer);saveProject();}});
 restoreProject();
 
 async function startNativeEpisode(){
