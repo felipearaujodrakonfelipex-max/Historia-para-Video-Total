@@ -85,40 +85,86 @@ internal class AudioPipeline(private val context: Context) {
         val result = mutableListOf<Speech>()
         val scenes = payload.optJSONArray("scenes") ?: org.json.JSONArray()
         val chars = payload.optJSONArray("characters") ?: org.json.JSONArray()
+
         for (i in 0 until scenes.length()) {
             val scene = scenes.optJSONObject(i) ?: continue
             val base = timings.getOrNull(i)?.startMs ?: 0L
-            val dialogues = scene.optJSONArray("dialogues")
-            if (dialogues != null && dialogues.length() > 0) {
-                for (j in 0 until dialogues.length()) {
-                    val d = dialogues.optJSONObject(j) ?: continue
-                    val text = d.optString("text").trim()
+            val segments = scene.optJSONArray("segments")
+
+            if (segments != null && segments.length() > 0) {
+                // New format: consume the exact narration/dialogue order emitted by the parser.
+                for (j in 0 until segments.length()) {
+                    val segment = segments.optJSONObject(j) ?: continue
+                    val text = segment.optString("text", "").trim()
                     if (text.isBlank()) continue
-                    val characterName = d.optString("character")
-                    val voice = findCharacterVoice(chars, characterName)
-                    result += Speech(text, base + d.optLong("startMs", 0L).coerceAtLeast(0L), voice,
-                        d.optDouble("rate", 1.0).toFloat(), d.optDouble("volume", 1.0).toFloat())
+                    val type = segment.optString("type", "narration")
+                    val characterName = if (type == "dialogue") segment.optString("character", "") else ""
+                    val voice = if (characterName.isNotBlank()) findCharacterVoice(chars, characterName) else null
+                    val startMs = safeAdd(base, segment.optLong("startMs", 0L).coerceAtLeast(0L))
+                    result += Speech(
+                        text,
+                        startMs,
+                        voice,
+                        segment.optDouble("rate", 1.0).toFloat(),
+                        segment.optDouble("volume", 1.0).toFloat()
+                    )
+                }
+            } else {
+                // Backward compatibility for projects created before ordered segments existed.
+                val dialogues = scene.optJSONArray("dialogues") ?: org.json.JSONArray()
+                for (j in 0 until dialogues.length()) {
+                    val dialogue = dialogues.optJSONObject(j) ?: continue
+                    val text = dialogue.optString("text", "").trim()
+                    if (text.isBlank()) continue
+                    val voice = findCharacterVoice(chars, dialogue.optString("character", ""))
+                    result += Speech(
+                        text,
+                        safeAdd(base, dialogue.optLong("startMs", 0L).coerceAtLeast(0L)),
+                        voice,
+                        dialogue.optDouble("rate", 1.0).toFloat(),
+                        dialogue.optDouble("volume", 1.0).toFloat()
+                    )
                 }
                 val narration = scene.optString("narration", "").trim()
                 if (narration.isNotBlank()) {
-                    val lastDialogueEnd = (0 until dialogues.length()).mapNotNull { dialogues.optJSONObject(it) }
-                        .maxOfOrNull { it.optLong("startMs", 0L).coerceAtLeast(0L) + EpisodeTimeline.estimateMs(it.optString("text")) } ?: 0L
-                    result += Speech(narration, base + lastDialogueEnd + 250L, null)
+                    val lastDialogueEnd = (0 until dialogues.length())
+                        .mapNotNull { dialogues.optJSONObject(it) }
+                        .maxOfOrNull {
+                            safeAdd(
+                                it.optLong("startMs", 0L).coerceAtLeast(0L),
+                                EpisodeTimeline.estimateMs(it.optString("text"))
+                            )
+                        } ?: 0L
+                    val narrationStart = if (dialogues.length() > 0) safeAdd(lastDialogueEnd, 250L) else 0L
+                    result += Speech(narration, safeAdd(base, narrationStart), null)
+                } else if (dialogues.length() == 0) {
+                    val fallback = scene.optString("text", "").trim()
+                    if (fallback.isNotBlank()) result += Speech(fallback, base, null)
                 }
-            } else {
-                val narration = scene.optString("narration", scene.optString("text", "")).trim()
-                if (narration.isNotBlank()) result += Speech(narration, base, null)
             }
         }
-        val narration = payload.optJSONArray("narration")
-        if (narration != null) for (i in 0 until narration.length()) {
-            val item = narration.optJSONObject(i) ?: continue
-            val text = item.optString("text").trim()
-            if (text.isNotBlank()) result += Speech(text, item.optLong("startMs", 0L).coerceAtLeast(0L), item.optString("voiceName").ifBlank { null },
-                item.optDouble("rate", 1.0).toFloat(), item.optDouble("volume", 1.0).toFloat())
+
+        // Episode-level narration remains supported and is already expressed in absolute time.
+        val globalNarration = payload.optJSONArray("narration")
+        if (globalNarration != null) for (i in 0 until globalNarration.length()) {
+            val item = globalNarration.optJSONObject(i) ?: continue
+            val text = item.optString("text", "").trim()
+            if (text.isNotBlank()) {
+                result += Speech(
+                    text,
+                    item.optLong("startMs", 0L).coerceAtLeast(0L),
+                    item.optString("voiceName", "").ifBlank { null },
+                    item.optDouble("rate", 1.0).toFloat(),
+                    item.optDouble("volume", 1.0).toFloat()
+                )
+            }
         }
-        return result.sortedBy { it.startMs }.filter { it.startMs < durationMs }
+
+        return result.filter { it.startMs < durationMs }.sortedBy { it.startMs }
     }
+
+    private fun safeAdd(a: Long, b: Long): Long =
+        if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
 
     private fun findCharacterVoice(chars: org.json.JSONArray, name: String): String? {
         for (i in 0 until chars.length()) {
