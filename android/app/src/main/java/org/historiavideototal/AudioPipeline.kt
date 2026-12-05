@@ -28,8 +28,9 @@ internal class AudioPipeline(private val context: Context) {
 
     fun render(payload: org.json.JSONObject, durationMs: Long, output: File, presentationOffsetUs: Long = 0L) {
         val tts = createTts()
-        val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}").apply { mkdirs() }
+        val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}")
         try {
+            if (!temp.exists() && !temp.mkdirs()) throw IllegalStateException("Não foi possível preparar os arquivos temporários do áudio.")
             val timings = EpisodeTimeline.build(payload.optJSONArray("scenes") ?: org.json.JSONArray(), payload.optInt("secondsPerScene", 8))
             val speeches = collectSpeech(payload, timings, durationMs)
             val pcmBytes = try {
@@ -389,9 +390,9 @@ internal class AudioPipeline(private val context: Context) {
             }
         } finally {
             try { codec.stop() } catch (_: Exception) {}
-            codec.release()
+            try { codec.release() } catch (_: Exception) {}
             try { if (started) muxer?.stop() } catch (_: Exception) {}
-            muxer?.release()
+            try { muxer?.release() } catch (_: Exception) {}
         }
         if (!output.exists() || output.length() < 256L || !started) throw IllegalStateException("Não foi possível gerar a faixa AAC")
     }
@@ -416,7 +417,9 @@ internal class AudioPipeline(private val context: Context) {
             copySamplesInterleaved(video, audio, muxer, videoTrack, audioTrack)
         } finally {
             try { if (started) muxer.stop() } catch (_: Exception) {}
-            muxer.release(); video.release(); audio.release()
+            try { muxer.release() } catch (_: Exception) {}
+            try { video.release() } catch (_: Exception) {}
+            try { audio.release() } catch (_: Exception) {}
         }
         if (!outputFile.exists() || outputFile.length() < 2048L) throw IllegalStateException("MP4 final inválido")
     }
