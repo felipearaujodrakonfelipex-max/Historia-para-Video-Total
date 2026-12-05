@@ -3,9 +3,10 @@ let scenes = [];
 let characters = [];
 let sceneIndex = 0;
 let renderBusy = false;
-let projectId = "local-project";
+let projectId = (() => { try { return localStorage.getItem('hvt-active-project') || 'local-project'; } catch (_) { return 'local-project'; } })();
 let saveTimer = null;
 let dbPromise = null;
+let saveQueue = Promise.resolve();
 let nativeVoices = [];
 
 
@@ -15,25 +16,127 @@ function openProjectDB(){
   dbPromise = new Promise((resolve,reject)=>{
     const req=indexedDB.open('HistoriaVideoTotalDB',1);
     req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('projects'))db.createObjectStore('projects',{keyPath:'id'})};
-    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>{db.close();dbPromise=null};resolve(db)};
+    req.onerror=()=>{dbPromise=null;reject(req.error)};
+    req.onblocked=()=>{dbPromise=null;reject(new Error('O banco local está bloqueado por outra aba.'))};
   });
   return dbPromise;
 }
+function createProjectId(){
+  const token = window.crypto && typeof window.crypto.randomUUID === 'function'
+    ? window.crypto.randomUUID()
+    : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  return 'project-' + token;
+}
+async function refreshProjectPicker(){
+  const picker=$('projectPicker');
+  if(!picker) return;
+  try{
+    const db=await openProjectDB();
+    const items=await new Promise((resolve,reject)=>{
+      const req=db.transaction('projects','readonly').objectStore('projects').getAll();
+      req.onsuccess=()=>resolve(req.result||[]);
+      req.onerror=()=>reject(req.error);
+    });
+    items.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+    picker.replaceChildren();
+    const placeholder=document.createElement('option');
+    placeholder.value='';
+    placeholder.textContent='Abrir projeto salvo…';
+    picker.appendChild(placeholder);
+    for(const item of items){
+      const option=document.createElement('option');
+      option.value=item.id;
+      option.textContent=(item.title||'Projeto sem título')+' · '+new Date(item.updatedAt||0).toLocaleDateString('pt-BR');
+      picker.appendChild(option);
+    }
+    picker.value=projectId;
+  }catch(_){ /* A interface continua utilizável se o armazenamento estiver indisponível. */ }
+}
+async function loadProject(id){
+  if(!id) return;
+  try{
+    const db=await openProjectDB();
+    const data=await new Promise((resolve,reject)=>{
+      const req=db.transaction('projects','readonly').objectStore('projects').get(id);
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(req.error);
+    });
+    if(!data) return;
+    projectId=id;
+    try{localStorage.setItem('hvt-active-project',projectId)}catch(_){}
+    $('storyText').value=data.story||'';
+    $('episodeTitle').value=data.title||'';
+    scenes=Array.isArray(data.scenes)?data.scenes:[];
+    characters=Array.isArray(data.characters)?data.characters:[];
+    sceneIndex=Math.min(Math.max(0,Number(data.sceneIndex)||0),Math.max(0,scenes.length-1));
+    $('wordCount').textContent=countWords($('storyText').value)+' palavras';
+    renderScenes();renderCharacters();updatePreview();
+    $('saveStatus').textContent='Projeto recuperado do armazenamento local.';
+    await refreshProjectPicker();
+  }catch(_){$('saveStatus').textContent='Não foi possível abrir este projeto salvo.';}
+}
+$('projectPicker')?.addEventListener('change',e=>loadProject(e.target.value));
 async function saveProject(){
-  const data={id:projectId,updatedAt:Date.now(),story:$('storyText').value,scenes,characters,sceneIndex,title:$('episodeTitle').value};
-  try{const db=await openProjectDB();await new Promise((resolve,reject)=>{const tx=db.transaction('projects','readwrite');tx.objectStore('projects').put(data);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});$('saveStatus').textContent='Salvo neste aparelho · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
-  catch(e){$('saveStatus').textContent='Não foi possível salvar automaticamente neste navegador.';}
+  const data={
+    id:projectId,updatedAt:Date.now(),story:$('storyText').value,
+    scenes:JSON.parse(JSON.stringify(scenes)),characters:JSON.parse(JSON.stringify(characters)),
+    sceneIndex,title:$('episodeTitle').value
+  };
+  try{
+    saveQueue=saveQueue.catch(()=>{}).then(async()=>{
+      const db=await openProjectDB();
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction('projects','readwrite');
+        tx.objectStore('projects').put(data);
+        tx.oncomplete=resolve;
+        tx.onerror=()=>reject(tx.error);
+        tx.onabort=()=>reject(tx.error||new Error('Salvamento cancelado'));
+      });
+    });
+    await saveQueue;
+    try{localStorage.setItem('hvt-active-project',projectId)}catch(_){}
+    $('saveStatus').textContent='Salvo neste aparelho · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+    await refreshProjectPicker();
+  }catch(e){$('saveStatus').textContent='Não foi possível salvar automaticamente neste navegador.';}
 }
 function scheduleSave(){clearTimeout(saveTimer);$('saveStatus').textContent='Salvando…';saveTimer=setTimeout(saveProject,450)}
 async function restoreProject(){
-  try{const db=await openProjectDB();const data=await new Promise((resolve,reject)=>{const req=db.transaction('projects','readonly').objectStore('projects').get(projectId);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
-    if(data){$('storyText').value=data.story||'';$('episodeTitle').value=data.title||'';scenes=data.scenes||[];characters=data.characters||[];sceneIndex=Math.min(data.sceneIndex||0,Math.max(0,scenes.length-1));$('wordCount').textContent=countWords($('storyText').value)+' palavras';renderScenes();renderCharacters();updatePreview();$('saveStatus').textContent='Projeto recuperado do armazenamento local.';}
+  try{
+    const db=await openProjectDB();
+    const items=await new Promise((resolve,reject)=>{
+      const req=db.transaction('projects','readonly').objectStore('projects').getAll();
+      req.onsuccess=()=>resolve(req.result||[]);
+      req.onerror=()=>reject(req.error);
+    });
+    const active=items.find(item=>item.id===projectId)||items.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))[0];
+    if(active){projectId=active.id;await loadProject(projectId);}
+    else{renderScenes();renderCharacters();updatePreview();await refreshProjectPicker();}
   }catch(e){$('saveStatus').textContent='Armazenamento local indisponível neste navegador.';}
 }
 function downloadJSON(name,data,type='application/json'){const blob=new Blob([JSON.stringify(data,null,2)],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000)}
-$('newProject').addEventListener('click',async()=>{if(!confirm('Criar um projeto novo? Exporte o projeto atual antes, se quiser guardá-lo.'))return;projectId='local-project';$('storyText').value='';$('episodeTitle').value='';scenes=[];characters=[];sceneIndex=0;renderScenes();renderCharacters();updatePreview();$('wordCount').textContent='0 palavras';await saveProject()});
+$('newProject').addEventListener('click',async()=>{
+  if(!confirm('Criar um projeto novo? O projeto atual continuará salvo e poderá ser aberto na lista.'))return;
+  projectId=createProjectId();
+  $('storyText').value='';$('episodeTitle').value='';scenes=[];characters=[];sceneIndex=0;
+  renderScenes();renderCharacters();updatePreview();$('wordCount').textContent='0 palavras';
+  await saveProject();
+});
 $('exportProject').addEventListener('click',()=>downloadJSON('historia-para-video-projeto.json',{format:'historia-video-total-project',version:2,story:$('storyText').value,scenes,characters,title:$('episodeTitle').value}));
-$('importProject').addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const data=JSON.parse(await file.text());if(data.format!=='historia-video-total-project')throw new Error('Formato inválido');$('storyText').value=data.story||'';$('episodeTitle').value=data.title||'';scenes=Array.isArray(data.scenes)?data.scenes:[];characters=Array.isArray(data.characters)?data.characters:[];sceneIndex=0;$('wordCount').textContent=countWords($('storyText').value)+' palavras';renderScenes();renderCharacters();updatePreview();await saveProject();}catch(err){alert('Não foi possível importar: arquivo de projeto inválido.')}e.target.value=''});
+$('importProject').addEventListener('change',async e=>{
+  const file=e.target.files?.[0];if(!file)return;
+  try{
+    const data=JSON.parse(await file.text());
+    if(data.format!=='historia-video-total-project'||!Array.isArray(data.scenes)||!Array.isArray(data.characters))throw new Error('Formato inválido');
+    projectId=createProjectId();
+    $('storyText').value=typeof data.story==='string'?data.story:'';
+    $('episodeTitle').value=typeof data.title==='string'?data.title:'';
+    scenes=data.scenes;characters=data.characters;sceneIndex=0;
+    $('wordCount').textContent=countWords($('storyText').value)+' palavras';
+    renderScenes();renderCharacters();updatePreview();await saveProject();
+  }catch(err){alert('Não foi possível importar: arquivo de projeto inválido.')}
+  e.target.value='';
+});
 
 function countWords(s){return (s.trim().match(/\S+/g)||[]).length}
 $('storyText').addEventListener('input',()=>{ $('wordCount').textContent = countWords($('storyText').value)+' palavras'; scheduleSave(); });
