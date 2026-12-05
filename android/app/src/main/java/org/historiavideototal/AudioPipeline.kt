@@ -32,7 +32,13 @@ internal class AudioPipeline(private val context: Context) {
         try {
             val timings = EpisodeTimeline.build(payload.optJSONArray("scenes") ?: org.json.JSONArray(), payload.optInt("secondsPerScene", 8))
             val speeches = collectSpeech(payload, timings, durationMs)
-            val pcmBytes = (durationMs.coerceAtLeast(1000L) * SAMPLE_RATE / 1000L * BYTES_PER_SAMPLE)
+            val pcmBytes = try {
+                val duration = durationMs.coerceAtLeast(1000L)
+                val sampleCount = Math.multiplyExact(duration, SAMPLE_RATE.toLong()) / 1000L
+                Math.multiplyExact(sampleCount, BYTES_PER_SAMPLE.toLong())
+            } catch (_: ArithmeticException) {
+                throw IllegalStateException("A duração do episódio é grande demais para calcular a timeline de áudio.")
+            }
             val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
             val memoryInfo = android.app.ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
             val safeBudget = minOf(Runtime.getRuntime().maxMemory() / 3L, memoryInfo.availMem / 4L)
