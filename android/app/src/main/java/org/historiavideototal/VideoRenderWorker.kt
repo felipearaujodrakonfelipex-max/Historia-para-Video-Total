@@ -437,19 +437,33 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
 
     private fun publishToGallery(file: File, title: String): Uri {
         val resolver = applicationContext.contentResolver
+        val safeTitle = title.replace(Regex("[^\\p{L}\\p{N}_-]"), "-").trim('-').take(60)
+            .ifBlank { "historia-para-video" }
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, title.replace(Regex("[^A-Za-z0-9_-]"), "-").take(60) + ".mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "$safeTitle.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HistoriaParaVideoTotal")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HistoriaParaVideoTotal")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
         }
         val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("Não foi possível criar arquivo na galeria")
         try {
-            resolver.openOutputStream(uri)?.use { out -> FileInputStream(file).use { input -> input.copyTo(out) } }
-                ?: throw IllegalStateException("Não foi possível gravar o vídeo")
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                FileInputStream(file).use { input -> input.copyTo(output) }
+                output.flush()
+            } ?: throw IllegalStateException("Não foi possível gravar o vídeo")
+            if (Build.VERSION.SDK_INT >= 29) {
+                val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                if (resolver.update(uri, published, null, null) <= 0) {
+                    throw IllegalStateException("Não foi possível publicar o vídeo na galeria")
+                }
+            }
             return uri
         } catch (e: Exception) {
-            resolver.delete(uri,null,null); throw e
+            resolver.delete(uri, null, null)
+            throw e
         }
     }
 
