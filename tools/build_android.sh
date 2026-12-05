@@ -22,6 +22,8 @@ for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
 done
 [[ -n "$SDK" ]] || { echo 'ERRO: Android SDK Platform 35 ausente. Use o workflow .github/workflows/android-apk.yml para provisioná-lo na nuvem.'; exit 2; }
 [[ -d "$SDK/build-tools/35.0.0" ]] || { echo 'ERRO: Android Build Tools 35.0.0 não instalado.'; exit 2; }
+export ANDROID_HOME="$SDK"
+export ANDROID_SDK_ROOT="$SDK"
 
 cd "$ANDROID_DIR"
 if [[ ! -x ./gradlew || ! -s gradle/wrapper/gradle-wrapper.jar ]]; then
