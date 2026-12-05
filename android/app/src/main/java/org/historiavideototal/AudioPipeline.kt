@@ -212,44 +212,90 @@ internal class AudioPipeline(private val context: Context) {
     /** Reads little-endian PCM16 WAV data chunk (skips arbitrary RIFF chunks). */
     private fun readPcmWav(file: File): ByteArray {
         val bytes = FileInputStream(file).use { it.readBytes() }
-        if (bytes.size < 44 || String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") throw IllegalStateException("WAV TTS inválido")
-        var pos = 12; var sampleRate = 0; var channels = 0; var bits = 0; var dataStart = -1; var dataSize = 0
-        while (pos + 8 <= bytes.size) {
-            val id = String(bytes, pos, 4)
-            val size = (bytes[pos+4].toInt() and 255) or ((bytes[pos+5].toInt() and 255) shl 8) or ((bytes[pos+6].toInt() and 255) shl 16) or ((bytes[pos+7].toInt() and 255) shl 24)
-            val start = pos + 8
-            if (id == "fmt " && size >= 16 && start + 16 <= bytes.size) {
-                val encoding = (bytes[start].toInt() and 255) or ((bytes[start+1].toInt() and 255) shl 8)
-                channels = (bytes[start+2].toInt() and 255) or ((bytes[start+3].toInt() and 255) shl 8)
-                sampleRate = (bytes[start+4].toInt() and 255) or ((bytes[start+5].toInt() and 255) shl 8) or ((bytes[start+6].toInt() and 255) shl 16) or ((bytes[start+7].toInt() and 255) shl 24)
-                bits = (bytes[start+14].toInt() and 255) or ((bytes[start+15].toInt() and 255) shl 8)
-                if (encoding != 1) throw IllegalStateException("Formato TTS não é PCM linear")
-            }
-            if (id == "data") { dataStart = start; dataSize = size; break }
-            pos = start + size + (size and 1)
+        if (bytes.size < 44 || String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") {
+            throw IllegalStateException("WAV TTS inválido")
         }
-        if (dataStart < 0 || sampleRate <= 0 || channels <= 0 || bits != 16) throw IllegalStateException("WAV TTS precisa ser PCM de 16 bits")
-        val frames = minOf(dataSize, bytes.size - dataStart) / (channels * 2)
+
+        var position = 12
+        var sampleRate = 0
+        var channels = 0
+        var bitsPerSample = 0
+        var dataStart = -1
+        var dataSize = 0
+
+        while (position <= bytes.size - 8) {
+            val chunkId = String(bytes, position, 4)
+            val chunkSize = (bytes[position + 4].toLong() and 0xffL) or
+                ((bytes[position + 5].toLong() and 0xffL) shl 8) or
+                ((bytes[position + 6].toLong() and 0xffL) shl 16) or
+                ((bytes[position + 7].toLong() and 0xffL) shl 24)
+            val chunkStart = position + 8
+            val chunkEnd = chunkStart.toLong() + chunkSize
+            if (chunkEnd > bytes.size || chunkEnd < chunkStart) {
+                throw IllegalStateException("Chunk WAV ultrapassa o tamanho do arquivo")
+            }
+
+            when (chunkId) {
+                "fmt " -> {
+                    if (chunkSize < 16L) throw IllegalStateException("Cabeçalho WAV incompleto")
+                    val encoding = (bytes[chunkStart].toInt() and 0xff) or
+                        ((bytes[chunkStart + 1].toInt() and 0xff) shl 8)
+                    channels = (bytes[chunkStart + 2].toInt() and 0xff) or
+                        ((bytes[chunkStart + 3].toInt() and 0xff) shl 8)
+                    sampleRate = (bytes[chunkStart + 4].toInt() and 0xff) or
+                        ((bytes[chunkStart + 5].toInt() and 0xff) shl 8) or
+                        ((bytes[chunkStart + 6].toInt() and 0xff) shl 16) or
+                        ((bytes[chunkStart + 7].toInt() and 0xff) shl 24)
+                    bitsPerSample = (bytes[chunkStart + 14].toInt() and 0xff) or
+                        ((bytes[chunkStart + 15].toInt() and 0xff) shl 8)
+                    if (encoding != 1) throw IllegalStateException("Formato TTS não é PCM linear")
+                }
+                "data" -> {
+                    dataStart = chunkStart
+                    dataSize = chunkSize.toInt()
+                    break
+                }
+            }
+
+            val paddedEnd = chunkEnd + (chunkSize and 1L)
+            if (paddedEnd > bytes.size) break
+            position = paddedEnd.toInt()
+        }
+
+        if (dataStart < 0 || sampleRate !in 4000..192000 || channels !in 1..8 || bitsPerSample != 16) {
+            throw IllegalStateException("WAV TTS precisa ser PCM de 16 bits com formato válido")
+        }
+        val bytesPerFrame = channels * BYTES_PER_SAMPLE
+        val frames = minOf(dataSize, bytes.size - dataStart) / bytesPerFrame
         if (frames <= 0) return ByteArray(0)
+
         val mono = ShortArray(frames)
-        for (f in 0 until frames) {
+        for (frame in 0 until frames) {
             var sum = 0
-            for (ch in 0 until channels) {
-                val at = dataStart + (f * channels + ch) * 2
-                sum += (((bytes[at+1].toInt() shl 8) or (bytes[at].toInt() and 255)).toShort()).toInt()
+            for (channel in 0 until channels) {
+                val at = dataStart + (frame * channels + channel) * BYTES_PER_SAMPLE
+                sum += (((bytes[at + 1].toInt() shl 8) or (bytes[at].toInt() and 0xff)).toShort()).toInt()
             }
-            mono[f] = (sum / channels).toShort()
+            mono[frame] = (sum / channels).toShort()
         }
-        val outFrames = (frames.toLong() * SAMPLE_RATE / sampleRate).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val out = ByteArray(outFrames * 2)
-        for (i in 0 until outFrames) {
+
+        val outputFramesLong = frames.toLong() * SAMPLE_RATE / sampleRate
+        if (outputFramesLong > Int.MAX_VALUE / BYTES_PER_SAMPLE) {
+            throw IllegalStateException("Áudio TTS individual excede o limite de memória")
+        }
+        val outputFrames = outputFramesLong.toInt()
+        val output = ByteArray(outputFrames * BYTES_PER_SAMPLE)
+        for (i in 0 until outputFrames) {
             val source = i.toDouble() * sampleRate / SAMPLE_RATE
-            val left = source.toInt().coerceIn(0, frames - 1); val right = minOf(left + 1, frames - 1)
+            val left = source.toInt().coerceIn(0, frames - 1)
+            val right = minOf(left + 1, frames - 1)
             val fraction = source - left
-            val value = (mono[left] * (1.0 - fraction) + mono[right] * fraction).toInt().coerceIn(-32768, 32767)
-            out[i*2] = value.toByte(); out[i*2+1] = (value shr 8).toByte()
+            val value = (mono[left] * (1.0 - fraction) + mono[right] * fraction)
+                .toInt().coerceIn(-32768, 32767)
+            output[i * 2] = value.toByte()
+            output[i * 2 + 1] = (value shr 8).toByte()
         }
-        return out
+        return output
     }
 
     private fun encodeAac(pcm: ByteArray, output: File) {
