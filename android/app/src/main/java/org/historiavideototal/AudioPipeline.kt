@@ -178,7 +178,9 @@ internal class AudioPipeline(private val context: Context) {
         val files = mutableListOf<File>()
         for ((i, speech) in speeches.withIndex()) {
             val file = File(dir, "speech-$i.wav")
-            val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }\n                ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })\n                .orEmpty()
+            val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" }
+                ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
+                .orEmpty()
             val voiceName = speech.voiceName
             val selectedVoice = if (!voiceName.isNullOrBlank()) {
                 availablePtVoices.firstOrNull { it.name.equals(voiceName, true) }
