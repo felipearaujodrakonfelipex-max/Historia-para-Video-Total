@@ -330,8 +330,7 @@ internal class AudioPipeline(private val context: Context) {
             }
             if (videoTrack < 0 || audioTrack < 0) throw IllegalStateException("Faixa H.264 ou AAC ausente antes da união")
             muxer.start(); started = true
-            copySamples(video, muxer, videoTrack)
-            copySamples(audio, muxer, audioTrack)
+            copySamplesInterleaved(video, audio, muxer, videoTrack, audioTrack)
         } finally {
             try { if (started) muxer.stop() } catch (_: Exception) {}
             muxer.release(); video.release(); audio.release()
@@ -339,16 +338,45 @@ internal class AudioPipeline(private val context: Context) {
         if (!outputFile.exists() || outputFile.length() < 2048L) throw IllegalStateException("MP4 final inválido")
     }
 
-    private fun copySamples(extractor: MediaExtractor, muxer: MediaMuxer, track: Int) {
-        val buffer = ByteBuffer.allocate(1024 * 1024)
+    private fun copySamplesInterleaved(
+        video: MediaExtractor,
+        audio: MediaExtractor,
+        muxer: MediaMuxer,
+        videoTrack: Int,
+        audioTrack: Int
+    ) {
+        // Keep samples from both tracks in presentation-time order in the MP4.
+        val videoBuffer = ByteBuffer.allocate(4 * 1024 * 1024)
+        val audioBuffer = ByteBuffer.allocate(256 * 1024)
         val info = MediaCodec.BufferInfo()
-        while (true) {
+        var videoDone = false
+        var audioDone = false
+
+        while (!videoDone || !audioDone) {
+            val videoTime = if (videoDone) Long.MAX_VALUE else video.sampleTime
+            val audioTime = if (audioDone) Long.MAX_VALUE else audio.sampleTime
+            val useVideo = videoTime <= audioTime
+            val extractor = if (useVideo) video else audio
+            val buffer = if (useVideo) videoBuffer else audioBuffer
+            val track = if (useVideo) videoTrack else audioTrack
+
+            if (extractor.sampleTime < 0L) {
+                if (useVideo) videoDone = true else audioDone = true
+                continue
+            }
+
             buffer.clear()
             val size = extractor.readSampleData(buffer, 0)
-            if (size < 0) break
+            if (size < 0) {
+                if (useVideo) videoDone = true else audioDone = true
+                continue
+            }
             info.set(0, size, extractor.sampleTime.coerceAtLeast(0L), extractor.sampleFlags)
             muxer.writeSampleData(track, buffer, info)
             extractor.advance()
+            if (extractor.sampleTime < 0L) {
+                if (useVideo) videoDone = true else audioDone = true
+            }
         }
     }
 }
