@@ -188,13 +188,21 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 val sceneFrameCount = frameCounts.getOrElse(sceneIndex) { 1 }
                 for (localFrame in 0 until sceneFrameCount) {
                     if (isStopped) throw InterruptedException("Renderização cancelada")
-                    val caption = activeCaption(scene, localFrame * 1000L / 24L)
+                    val sceneTimeMs = localFrame * 1000L / 24L
+                    val caption = activeCaption(scene, sceneTimeMs)
+                    val speakerName = activeSpeaker(scene, sceneTimeMs)
+                    val frameCharacters = if (speakerName.isNullOrBlank()) characters else JSONArray().apply {
+                        for (characterIndex in 0 until characters.length()) {
+                            val candidate = characters.optJSONObject(characterIndex) ?: continue
+                            if (candidate.optString("name").equals(speakerName, ignoreCase = true)) put(candidate)
+                        }
+                    }
                     val hasOrderedSegments = (scene.optJSONArray("segments")?.length() ?: 0) > 0
                     val hasLegacySpeech = (scene.optJSONArray("dialogues")?.length() ?: 0) > 0 || scene.optString("narration", "").isNotBlank()
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
-                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, backgrounds, characters, character, characterColor, captions, paint, small, body, shape)
+                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, backgrounds, frameCharacters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
                     }
@@ -304,6 +312,46 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             if (fallback.isNotBlank() && sceneTimeMs < EpisodeTimeline.estimateMs(fallback)) return fallback
         }
         return null
+    }
+
+    private fun activeSpeaker(scene: JSONObject, sceneTimeMs: Long): String? {
+        val segments = scene.optJSONArray("segments")
+        if (segments != null && segments.length() > 0) {
+            var selected: JSONObject? = null
+            var selectedStart = Long.MIN_VALUE
+            for (index in 0 until segments.length()) {
+                val item = segments.optJSONObject(index) ?: continue
+                if (item.optString("type") != "dialogue") continue
+                val name = item.optString("character").trim()
+                if (name.isBlank()) continue
+                val start = item.optLong("startMs", 0L).coerceAtLeast(0L)
+                val duration = item.optLong("durationMs", EpisodeTimeline.estimateMs(item.optString("text")))
+                    .coerceAtLeast(EpisodeTimeline.estimateMs(item.optString("text")))
+                val end = if (Long.MAX_VALUE - start < duration) Long.MAX_VALUE else start + duration
+                if (start <= sceneTimeMs && sceneTimeMs < end && start >= selectedStart) {
+                    selected = item
+                    selectedStart = start
+                }
+            }
+            return selected?.optString("character")?.takeIf { it.isNotBlank() }
+        }
+        val dialogues = scene.optJSONArray("dialogues") ?: return null
+        var selected: JSONObject? = null
+        var selectedStart = Long.MIN_VALUE
+        for (index in 0 until dialogues.length()) {
+            val item = dialogues.optJSONObject(index) ?: continue
+            val name = item.optString("character").trim()
+            if (name.isBlank()) continue
+            val start = item.optLong("startMs", 0L).coerceAtLeast(0L)
+            val duration = item.optLong("durationMs", EpisodeTimeline.estimateMs(item.optString("text")))
+                .coerceAtLeast(EpisodeTimeline.estimateMs(item.optString("text")))
+            val end = if (Long.MAX_VALUE - start < duration) Long.MAX_VALUE else start + duration
+            if (start <= sceneTimeMs && sceneTimeMs < end && start >= selectedStart) {
+                selected = item
+                selectedStart = start
+            }
+        }
+        return selected?.optString("character")?.takeIf { it.isNotBlank() }
     }
 
     private fun drawFrame(
