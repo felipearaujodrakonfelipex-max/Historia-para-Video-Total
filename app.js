@@ -128,7 +128,7 @@ async function saveProject(){
     await refreshProjectPicker();
   }catch(e){$('saveStatus').textContent='Não foi possível salvar automaticamente neste navegador.';}
 }
-function scheduleSave(){clearTimeout(saveTimer);$('saveStatus').textContent='Salvando…';saveTimer=setTimeout(saveProject,450)}
+function scheduleSave(){clearTimeout(saveTimer);$('saveStatus').textContent='Salvando…';saveTimer=setTimeout(saveProject,150)}
 async function restoreProject(){
   try{
     const db=await openProjectDB();
