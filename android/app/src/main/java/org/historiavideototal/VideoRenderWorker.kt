@@ -181,7 +181,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val hasOrderedSegments = (scene.optJSONArray("segments")?.length() ?: 0) > 0
                     val hasLegacySpeech = (scene.optJSONArray("dialogues")?.length() ?: 0) > 0 || scene.optString("narration", "").isNotBlank()
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
-                    val canvas: Canvas = surface.lockCanvas(null)
+                    val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
                         drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, text, caption ?: fallbackCaption, characters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
