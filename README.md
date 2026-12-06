@@ -12,7 +12,7 @@ Projeto de código aberto para escrever histórias, organizá-las em cenas e pro
 - Salvamento de vários projetos locais em IndexedDB, com seletor para reabri-los.
 - Importação/exportação de projetos JSON.
 - Renderização alternativa WebM por Canvas + MediaRecorder no navegador.
-- No APK Android: WorkManager, MediaCodec H.264, TextToSpeech local, AAC-LC, MediaMuxer e publicação MP4 pela MediaStore.
+- No APK Android: WorkManager, MediaCodec H.264, motor Piper nativo, AAC-LC, MediaMuxer e publicação MP4 pela MediaStore.
 - Service Worker com cache offline do parser e dos arquivos web.
 
 ## Limitações reais
@@ -20,7 +20,7 @@ Projeto de código aberto para escrever histórias, organizá-las em cenas e pro
 Esta versão ainda não é o produto TOTAL final:
 - Os personagens do motor Android são figuras procedurais simples (até três por cena), não animações avançadas com rig.
 - Não há sincronização labial, música de fundo nem efeitos sonoros.
-- As vozes dependem dos pacotes pt-BR instalados no Android; a disponibilidade de várias vozes não é garantida.
+- O perfil Piper Miro High é uma voz pt-BR única; o modelo não fornece múltiplos timbres independentes para cada personagem.
 - O PCM de áudio é mantido em memória com verificação de orçamento. Episódios muito longos podem ser recusados para evitar falta de memória.
 - O renderizador web gera WebM e não incorpora a faixa TTS Android.
 - O APK precisa ser instalado e testado no aparelho-alvo. Uma compilação bem-sucedida não prova desempenho, sincronização ou compatibilidade de todas as vozes no Galaxy A25.
@@ -44,7 +44,7 @@ python3 tools/validate_project.py
 bash tools/test_timeline_kotlin.sh
 ```
 
-Os testes de parser/timeline e as verificações estruturais não substituem a execução de MediaCodec, TextToSpeech e MediaMuxer em um aparelho Android.
+Os testes de parser/timeline e as verificações estruturais não substituem a execução de Piper, MediaCodec e MediaMuxer em um aparelho Android.
 
 ## Estrutura principal
 
@@ -61,10 +61,13 @@ O ZIP legado incluído no repositório é um snapshot anterior; use os arquivos 
 
 MIT. Não há chave de API nem serviço de renderização pago obrigatório.
 
-## Gerenciador de modelos e áudio (APK Android)
+## Instalação de modelos e motores locais (APK Android)
 
-A aba **Modelos e áudio** permite iniciar downloads sob demanda dos arquivos de estilo visual e do modelo Kokoro-82M Universal CPU/GPU (`kokoro_int8_fp16.litertlm`, aproximadamente 295 MB). O Kokoro é distribuído como um único pacote `.litertlm` que já inclui o modelo acústico, vocoder, vozes e recursos de texto; não há ZIP nem arquivos de voz adicionais para extrair. Os downloads são executados pelo WorkManager, exibem progresso, verificam o espaço livre e guardam o arquivo final em `filesDir/models` (armazenamento privado do aplicativo). Arquivos parciais ficam separados até a conclusão; o usuário pode remover cada arquivo pela própria interface. Nenhum modelo é baixado automaticamente e os pesos não são mantidos permanentemente na RAM.
+Na primeira abertura, o APK pergunta se o usuário deseja baixar os modelos do episódio. A fila é persistida, baixa um modelo por vez e usa somente Wi-Fi (WorkManager com rede não tarifada). Se faltar espaço, a instalação pausa sem apagar projetos, roteiros, cenas ou personagens. Os arquivos ficam no armazenamento privado do app e downloads incompletos podem ser retomados.
 
-**Limitações desta etapa:** o gerenciador baixa e armazena os arquivos; ele ainda não integra os checkpoints Stable Diffusion ao motor de geração visual nem o LiteRT-LM Kokoro ao `AudioPipeline`. O renderizador continua usando o TTS nativo do Android até a integração e validação desses motores. O arquivo Kokoro configurado é a variante universal CPU/GPU, e não a variante exclusiva Google Tensor G5. A compatibilidade de execução e o desempenho ainda precisam ser validados no Exynos 1280 do Galaxy A25.
+- Áudio: Piper Miro High pt-BR, composto por `pt_BR-miro-high.onnx` e `pt_BR-miro-high.onnx.json`. O SHA-256 do modelo ONNX é verificado antes da instalação. O `AudioPipeline` usa Piper JNI + ONNX Runtime + eSpeak NG e converte o WAV float do Piper para PCM/AAC no MP4.
+- Imagem: os três checkpoints CetusMix, MajicMIX e Dreamlike continuam sendo arquivos de modelo. **O motor Android de geração de imagens ainda não está conectado ao renderizador**; baixar esses checkpoints não gera imagens por si só. O renderizador atual ainda desenha os fundos procedurais enquanto essa integração não for concluída.
 
-Os checkpoints visuais ocupam vários gigabytes. A instalação é manual, um arquivo por vez, e será bloqueada se o armazenamento não tiver espaço suficiente. Os arquivos ficam no espaço privado do app e são removidos se o aplicativo for desinstalado.
+O build do APK busca `piper-tts-apps/piper-kotlin`, inicializa os submódulos nativos, prepara ONNX Runtime/eSpeak NG e inclui os dados de pronúncia no APK. O build ainda precisa ser aprovado no GitHub Actions e testado fisicamente no Galaxy A25 antes de considerar o áudio validado.
+
+**Licenças de terceiros:** o motor Piper Kotlin usa GPL-3.0-or-later. O modelo Piper Miro High é CC BY-NC-SA 4.0 (uso não comercial; atribuição e compartilhamento pela mesma licença). Consulte as licenças dos checkpoints visuais nos respectivos repositórios antes de redistribuir modelos ou APKs que os incluam.
