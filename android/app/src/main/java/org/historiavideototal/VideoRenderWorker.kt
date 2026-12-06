@@ -417,7 +417,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val warm = listOf("sol", "amanhecer", "nascer do sol", "pôr do sol", "por do sol", "fogo").any { description.contains(it) }
 
         p.style = Paint.Style.FILL
-        p.shader = backgrounds[if (night) 3 else if (forest) 1 else if (warm) 2 else 0]
+        p.shader = if (night || forest || warm) backgrounds[if (night) 3 else if (forest) 1 else 2] else backgrounds[sceneIndex % backgrounds.size]
         c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
         p.shader = null
 
