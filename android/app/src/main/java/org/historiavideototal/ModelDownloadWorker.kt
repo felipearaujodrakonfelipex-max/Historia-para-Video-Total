@@ -34,13 +34,13 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
 
         private val specs = listOf(
             ModelSpec("anime_cetus_v2", "Anime · CetusMix V2 FP16", listOf(
-                ModelFileSpec("Cetus-Mix-v2-fp16.safetensors", "https://huggingface.co/swl-models/Cetus-Mix-v2/resolve/main/Cetus-Mix-v2-fp16.safetensors", 1024L * 1024L)
+                ModelFileSpec("Cetus-Mix-v2-fp16.safetensors", "https://huggingface.co/getdiffus/SDjdl-Cetus-Mix/resolve/main/sd_models/Cetus.Version2-fp16/SDKiM9lWXx-Cetus.Version2-fp16.safetensors", 3_500_000_000L)
             )),
             ModelSpec("realistic_majicmix_v5", "Realista · MajicMIX Realistic V5", listOf(
-                ModelFileSpec("majicmixRealistic_v5.safetensors", "https://huggingface.co/hanafuusen2001/MajicMix/resolve/main/majicmixRealistic_v5.safetensors", 1024L * 1024L)
+                ModelFileSpec("majicmixRealistic_v5.safetensors", "https://huggingface.co/hanafuusen2001/MajicMix/resolve/main/majicmixRealistic_v5.safetensors", 2_200_000_000L, "33c9f6dfcbd3b86e76ffdfc58253ee73f6c1b513238481dcd5d6a27b7ad3df0f")
             )),
             ModelSpec("dreamcore_dreamlike_v1", "Dreamcore · Dreamlike Diffusion 1.0", listOf(
-                ModelFileSpec("dreamlike-diffusion-1.0.safetensors", "https://huggingface.co/dreamlike-art/dreamlike-diffusion-1.0/resolve/main/dreamlike-diffusion-1.0.safetensors", 1024L * 1024L)
+                ModelFileSpec("dreamlike-diffusion-1.0.safetensors", "https://huggingface.co/dreamlike-art/dreamlike-diffusion-1.0/resolve/main/dreamlike-diffusion-1.0.safetensors", 2_000_000_000L, "c86a1a99b8c2a2891d9fac4990a8b90cee598d3e16c682fae76c0ab31212983d")
             )),
             ModelSpec(AUDIO_MODEL_ID, "Voz · Piper Miro High (pt-BR)", listOf(
                 ModelFileSpec("pt_BR-miro-high.onnx", "https://huggingface.co/csukuangfj/vits-piper-pt_BR-miro-high/resolve/main/pt_BR-miro-high.onnx",
