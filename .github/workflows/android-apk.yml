@@ -38,7 +38,7 @@ jobs:
   build-debug-apk:
     name: Compile APK debug
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Baixar o código do projeto
         uses: actions/checkout@v6
