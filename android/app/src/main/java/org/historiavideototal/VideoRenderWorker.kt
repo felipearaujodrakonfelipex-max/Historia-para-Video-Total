@@ -369,6 +369,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         c.save()
         c.translate((kotlin.math.sin(phase * .18f) * w * .008f).toFloat(), 0f)
         drawCinematicBackground(c, w, h, text, phase, sceneIndex, backgrounds, p)
+        drawCinematicAtmosphere(c, w, h, phase, sceneIndex, p)
 
         val count = characters.length().coerceAtMost(3)
         if (count == 0) {
@@ -500,6 +501,57 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
         p.color = Color.argb(34, 3, 8, 20)
         c.drawRect(0f, 0f, w.toFloat(), h * .035f, p)
+    }
+
+    /**
+     * Adds depth cues that remain cheap on mid-range phones: layered light rays,
+     * drifting dust/bokeh, horizon haze and a soft edge vignette. All positions
+     * are deterministic per scene so frames do not flicker between redraws.
+     */
+    private fun drawCinematicAtmosphere(c: Canvas, w: Int, h: Int, phase: Float, sceneIndex: Int, p: Paint) {
+        p.shader = null
+        p.style = Paint.Style.FILL
+        val lightX = w * (.78f + kotlin.math.sin(phase * .12f) * .025f).toFloat()
+        val lightY = h * .17f
+        for (i in 0 until 5) {
+            val spread = w * (.10f + i * .045f)
+            val drift = kotlin.math.sin(phase * .22f + i * .7f).toFloat() * w * .012f
+            val ray = android.graphics.Path().apply {
+                moveTo(lightX + drift, lightY)
+                lineTo(lightX - spread + drift, h * (.72f + i * .025f))
+                lineTo(lightX + spread * .28f + drift, h.toFloat())
+                close()
+            }
+            p.color = Color.argb(7 + i * 2, 255, 236, 202)
+            c.drawPath(ray, p)
+        }
+
+        // Floating particles and soft bokeh, distributed from a stable scene seed.
+        for (i in 0 until 22) {
+            val seedX = ((i * 97 + sceneIndex * 53) % 997) / 997f
+            val seedY = ((i * 173 + sceneIndex * 29) % 991) / 991f
+            val travel = (phase * (.012f + (i % 4) * .004f)).toFloat()
+            val x = ((seedX + travel) % 1f) * w
+            val y = h * (.12f + seedY * .72f) + kotlin.math.sin(phase * .55f + i).toFloat() * h * .008f
+            val pulse = (.55f + .45f * kotlin.math.sin(phase * 1.4f + i * .8f)).toFloat().coerceIn(.1f, 1f)
+            val radius = 1.4f + (i % 4) * 1.15f
+            p.color = Color.argb((18f * pulse).toInt(), 255, 239, 207)
+            c.drawCircle(x, y, radius * 2.4f, p)
+            p.color = Color.argb((48f * pulse).toInt(), 255, 248, 226)
+            c.drawCircle(x, y, radius * .55f, p)
+        }
+
+        // Gentle atmospheric haze near the horizon separates foreground and sky.
+        p.color = Color.argb(22, 210, 225, 255)
+        c.drawRect(0f, h * .54f, w.toFloat(), h * .72f, p)
+
+        // Top/bottom cinematic shading; avoid per-frame bitmap or shader allocations.
+        p.color = Color.argb(28, 4, 7, 18)
+        c.drawRect(0f, 0f, w.toFloat(), h * .055f, p)
+        c.drawRect(0f, h * .94f, w.toFloat(), h.toFloat(), p)
+        p.color = Color.argb(13, 4, 7, 18)
+        c.drawRect(0f, 0f, w * .035f, h.toFloat(), p)
+        c.drawRect(w * .965f, 0f, w.toFloat(), h.toFloat(), p)
     }
 
     private fun drawCloud(c: Canvas, p: Paint, x: Float, y: Float, radius: Float) {
