@@ -414,3 +414,61 @@ async function startNativeEpisode(){
     $('progressText').textContent='Erro no motor Android: '+e.message;renderBusy=false;$('renderVideo').disabled=false;
   }
 }
+
+
+/* Integrated model installer: downloads run in Android WorkManager and are stored outside RAM. */
+const HVT_MODEL_IDS=['anime_cetus_v2','realistic_majicmix_v5','dreamcore_dreamlike_v1','audio_kokoro_g5'];
+const modelPollers=new Map();
+function updateModelCard(id,status,installed){
+  const state=$('model-state-'+id),install=document.querySelector('[data-model-install="'+id+'"]'),remove=document.querySelector('[data-model-delete="'+id+'"]'),progress=$('model-progress-'+id);
+  if(!state||!install||!remove||!progress)return;
+  const workState=String(status?.state||''),pct=Math.max(0,Math.min(100,Number(status?.percent)||0));
+  if(installed){state.textContent='Arquivo instalado';install.hidden=true;remove.hidden=false;progress.hidden=true;return;}
+  if(['ENQUEUED','RUNNING','BLOCKED'].includes(workState)){
+    state.textContent=workState==='RUNNING'?'Baixando…':'Na fila';install.disabled=true;install.textContent='Baixando';remove.hidden=true;progress.hidden=false;
+    $('model-message-'+id).textContent=status?.message||'Baixando arquivo…';$('model-percent-'+id).textContent=pct+'%';$('model-bar-'+id).style.width=pct+'%';return;
+  }
+  if(workState==='FAILED'){
+    state.textContent='Falha no download';install.disabled=false;install.hidden=false;install.textContent='Tentar novamente';remove.hidden=true;progress.hidden=false;
+    $('model-message-'+id).textContent=status?.error||'Não foi possível concluir o download';$('model-percent-'+id).textContent='';return;
+  }
+  state.textContent=workState==='CANCELLED'?'Download cancelado':'Não instalado';
+  install.disabled=false;install.hidden=false;install.textContent='Instalar';remove.hidden=true;progress.hidden=true;
+}
+function getInstalledModelMap(){try{return JSON.parse(AndroidVideo.getInstalledModels()||'{}')}catch(_){return {}}}
+function refreshModelManager(){
+  if(!window.AndroidVideo||typeof AndroidVideo.getModelStatus!=='function'){
+    HVT_MODEL_IDS.forEach(id=>{const state=$('model-state-'+id);if(state)state.textContent='Instalação disponível no APK Android';});return;
+  }
+  let installed={};try{installed=getInstalledModelMap()}catch(_){}
+  for(const id of HVT_MODEL_IDS){
+    try{const status=JSON.parse(AndroidVideo.getModelStatus(id)||'{}');updateModelCard(id,status,installed[id]===true);if(['ENQUEUED','RUNNING','BLOCKED'].includes(status.state))startModelPolling(id);}
+    catch(_){updateModelCard(id,{},installed[id]===true)}
+  }
+}
+function startModelPolling(id){
+  if(modelPollers.has(id))return;
+  const poll=()=>{
+    if(!window.AndroidVideo||typeof AndroidVideo.getModelStatus!=='function'){modelPollers.delete(id);return;}
+    let status={};try{status=JSON.parse(AndroidVideo.getModelStatus(id)||'{}')}catch(_){}
+    const installed=getInstalledModelMap();updateModelCard(id,status,installed[id]===true);
+    if(['ENQUEUED','RUNNING','BLOCKED'].includes(status.state))modelPollers.set(id,window.setTimeout(poll,1200));
+    else modelPollers.delete(id);
+  };
+  modelPollers.set(id,window.setTimeout(poll,700));
+}
+document.querySelectorAll('[data-model-install]').forEach(button=>button.addEventListener('click',()=>{
+  const id=button.dataset.modelInstall;
+  if(!window.AndroidVideo||typeof AndroidVideo.startModelDownload!=='function'){alert('A instalação de modelos está disponível na versão APK Android.');return;}
+  if(!confirm('Baixar este arquivo pela internet e armazená-lo no espaço privado do aplicativo? O aplicativo verificará o espaço livre antes de começar.'))return;
+  try{const result=JSON.parse(AndroidVideo.startModelDownload(id)||'{}');if(!result.ok)throw new Error(result.error||'Não foi possível iniciar o download.');button.disabled=true;button.textContent='Preparando…';startModelPolling(id);}
+  catch(error){alert(error.message||'Falha ao iniciar a instalação.');button.disabled=false;}
+}));
+document.querySelectorAll('[data-model-delete]').forEach(button=>button.addEventListener('click',()=>{
+  const id=button.dataset.modelDelete;
+  if(!confirm('Remover somente o arquivo deste modelo? Suas histórias, cenas e personagens continuarão salvos.'))return;
+  try{const result=JSON.parse(AndroidVideo.deleteModel(id)||'{}');if(!result.ok)throw new Error(result.error||'Não foi possível remover o arquivo.');refreshModelManager();}
+  catch(error){alert(error.message||'Falha ao remover o modelo.');}
+}));
+document.querySelector('[data-tab="models"]')?.addEventListener('click',refreshModelManager);
+refreshModelManager();
