@@ -36,8 +36,8 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
                 "https://huggingface.co/hanafuusen2001/MajicMix/resolve/main/majicmixRealistic_v5.safetensors", "MajicMIX Realistic V5"),
             ModelSpec("dreamcore_dreamlike_v1", "dreamlike-diffusion-1.0.safetensors",
                 "https://huggingface.co/dreamlike-art/dreamlike-diffusion-1.0/resolve/main/dreamlike-diffusion-1.0.safetensors", "Dreamlike Diffusion 1.0"),
-            ModelSpec("audio_kokoro_g5", "kokoro_fp16_Google_Tensor_G5.litertlm",
-                "https://huggingface.co/litert-community/Kokoro-82M/resolve/main/kokoro_fp16_Google_Tensor_G5.litertlm", "Kokoro-82M Tensor G5")
+            ModelSpec("audio_kokoro_universal", "kokoro_int8_fp16.litertlm",
+                "https://huggingface.co/litert-community/Kokoro-82M/resolve/main/kokoro_int8_fp16.litertlm", "Kokoro-82M Universal CPU/GPU")
         )
 
         fun modelSpec(id: String): ModelSpec? = specs.firstOrNull { it.id == id }
