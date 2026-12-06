@@ -420,7 +420,7 @@ async function startNativeEpisode(){
 
 
 /* Integrated model installer: downloads run in Android WorkManager and are stored outside RAM. */
-const HVT_MODEL_IDS=['anime_cetus_v2','realistic_majicmix_v5','dreamcore_dreamlike_v1','audio_kokoro_g5'];
+const HVT_MODEL_IDS=['anime_cetus_v2','realistic_majicmix_v5','dreamcore_dreamlike_v1','audio_kokoro_universal'];
 const modelPollers=new Map();
 function updateModelCard(id,status,installed){
   const state=$('model-state-'+id),install=document.querySelector('[data-model-install="'+id+'"]'),remove=document.querySelector('[data-model-delete="'+id+'"]'),progress=$('model-progress-'+id);
