@@ -1,0 +1,131 @@
+#include <jni.h>
+#include <android/log.h>
+#include <algorithm>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "stable-diffusion.h"
+
+namespace {
+std::mutex g_mutex;
+sd_ctx_t* g_context = nullptr;
+std::string g_model_path;
+
+void throw_java(JNIEnv* env, const std::string& message) {
+    jclass cls = env->FindClass("java/lang/IllegalStateException");
+    if (cls) env->ThrowNew(cls, message.c_str());
+}
+
+void release_context() {
+    if (g_context) {
+        sd_ctx_free(g_context);
+        g_context = nullptr;
+    }
+    g_model_path.clear();
+}
+
+bool ensure_context(const std::string& model_path, std::string& error) {
+    if (g_context && g_model_path == model_path) return true;
+    release_context();
+
+    sd_ctx_opt_t* options = sd_ctx_opt_create();
+    if (!options) {
+        error = "Não foi possível reservar memória para o motor de imagens.";
+        return false;
+    }
+    sd_status_t status = sd_opt_set_string(options, "model_path", model_path.c_str());
+    if (status == SD_STATUS_OK) status = sd_opt_set_int(options, "n_threads", 6);
+    if (status == SD_STATUS_OK) status = sd_ctx_create(options, &g_context);
+    sd_opt_free(options);
+    if (status != SD_STATUS_OK || !g_context) {
+        error = sd_get_last_error() ? sd_get_last_error() : "Falha ao carregar o checkpoint.";
+        release_context();
+        return false;
+    }
+    g_model_path = model_path;
+    return true;
+}
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
+    JNIEnv* env, jclass, jstring model_path_value, jstring prompt_value,
+    jint width, jint height, jint steps, jlong seed) {
+    const char* model_chars = env->GetStringUTFChars(model_path_value, nullptr);
+    const char* prompt_chars = env->GetStringUTFChars(prompt_value, nullptr);
+    if (!model_chars || !prompt_chars) {
+        if (model_chars) env->ReleaseStringUTFChars(model_path_value, model_chars);
+        if (prompt_chars) env->ReleaseStringUTFChars(prompt_value, prompt_chars);
+        throw_java(env, "Não foi possível ler o caminho do modelo ou a descrição da cena.");
+        return nullptr;
+    }
+    const std::string model_path(model_chars);
+    const std::string prompt(prompt_chars);
+    env->ReleaseStringUTFChars(model_path_value, model_chars);
+    env->ReleaseStringUTFChars(prompt_value, prompt_chars);
+
+    if (width < 256 || height < 256 || width > 768 || height > 768 || steps < 1 || steps > 40) {
+        throw_java(env, "Parâmetros de geração de imagem fora do limite permitido.");
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::string error;
+    if (!ensure_context(model_path, error)) {
+        throw_java(env, error);
+        return nullptr;
+    }
+
+    sd_img_gen_opt_t* image_options = sd_img_gen_opt_create();
+    sd_result_t* result = nullptr;
+    if (!image_options) {
+        throw_java(env, "Não foi possível criar a solicitação de geração.");
+        return nullptr;
+    }
+
+    sd_status_t status = sd_opt_set_string(image_options, "prompt", prompt.c_str());
+    if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "width", width);
+    if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "height", height);
+    if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "seed", seed);
+    if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "sample.steps", steps);
+    if (status == SD_STATUS_OK) status = sd_opt_set_string(image_options, "sample.method", "euler");
+    if (status == SD_STATUS_OK) status = sd_generate_image(g_context, image_options, &result);
+    sd_opt_free(image_options);
+
+    if (status != SD_STATUS_OK || !result || sd_result_get_image_count(result) < 1) {
+        error = sd_get_last_error() ? sd_get_last_error() : "O motor não conseguiu gerar a imagem desta cena.";
+        sd_result_free(result);
+        throw_java(env, error);
+        return nullptr;
+    }
+
+    const sd_tensor_t* image = sd_result_get_image(result, 0);
+    if (!image || sd_tensor_type(image) != SD_TENSOR_U8 || sd_tensor_rank(image) != 3 ||
+        sd_tensor_dim(image, 0) != 3 || sd_tensor_dim(image, 1) != width || sd_tensor_dim(image, 2) != height) {
+        sd_result_free(result);
+        throw_java(env, "O motor retornou uma imagem em formato inesperado.");
+        return nullptr;
+    }
+
+    const size_t bytes = sd_tensor_byte_size(image);
+    const size_t expected = static_cast<size_t>(width) * static_cast<size_t>(height) * 3;
+    const auto* pixels = static_cast<const uint8_t*>(sd_tensor_data(image));
+    if (!pixels || bytes != expected || bytes > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        sd_result_free(result);
+        throw_java(env, "A imagem gerada possui dimensões inválidas.");
+        return nullptr;
+    }
+
+    jbyteArray output = env->NewByteArray(static_cast<jsize>(bytes));
+    if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(bytes), reinterpret_cast<const jbyte*>(pixels));
+    sd_result_free(result);
+    if (!output) throw_java(env, "Não foi possível transferir a imagem gerada para o Android.");
+    return output;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_historiavideototal_ImageGenerationEngine_nativeRelease(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_context();
+}
