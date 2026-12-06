@@ -56,7 +56,7 @@
       </div>
     </div>
     <div id="characterList" class="character-list"></div>
-    <p class="hint">No APK, as vozes usam o mecanismo TTS local do Android. Linhas “Nome: fala” identificam automaticamente personagens e falas; vozes diferentes dependem das vozes pt-BR instaladas.</p>
+    <p class="hint">No APK, as falas e narrações usam Piper Miro High em português brasileiro. Este modelo tem um único perfil de locutor; vozes diferentes por personagem exigem modelos adicionais.</p>
   </section>
 
   <section class="panel" id="studio">
@@ -99,7 +99,7 @@
     <div class="model-group"><div class="model-group-head"><div><p class="eyebrow">VOZES DOS PERSONAGENS</p><h3>Modelo de áudio</h3></div><span class="model-note">Português brasileiro</span></div>
       <article class="model-card selected-model" data-model-card="audio_piper_miro_high"><div class="model-info"><strong>Áudio · Piper Miro High (português brasileiro)</strong><p>Voz neural offline · modelo ONNX de aproximadamente 63,5 MB + configuração</p><small>Arquivos: pt_BR-miro-high.onnx e pt_BR-miro-high.onnx.json</small><p>O motor Piper é usado diretamente na renderização do episódio. Esta voz tem um único perfil de locutor; o seletor não promete vozes diferentes que o modelo não possui.</p></div><div class="model-actions"><span class="model-state" id="model-state-audio_piper_miro_high">Verificando…</span><button class="btn primary model-install" data-model-install="audio_piper_miro_high">Instalar</button><button class="btn secondary model-delete" data-model-delete="audio_piper_miro_high" hidden>Remover</button></div><div class="model-progress" id="model-progress-audio_piper_miro_high" hidden><div class="model-progress-label"><span id="model-message-audio_piper_miro_high">Preparando…</span><span id="model-percent-audio_piper_miro_high">0%</span></div><div class="progress-track"><div id="model-bar-audio_piper_miro_high"></div></div></div></article>
     </div>
-    <div class="model-storage-note"><strong>Antes de instalar:</strong> o aplicativo verifica o espaço livre. Os arquivos são baixados um de cada vez, salvos em armazenamento privado e só aparecem como instalados depois que o download termina. Instalar um arquivo não significa que o motor visual ou de voz já esteja integrado a ele. Modelos grandes podem não caber no espaço disponível.</div>
+    <div class="model-storage-note"><strong>Antes de instalar:</strong> o aplicativo verifica o espaço livre. Os arquivos são baixados um de cada vez, salvos em armazenamento privado e só aparecem como instalados depois que o download termina. O Piper Miro High já está conectado ao renderizador de áudio. Os checkpoints visuais ainda precisam ser conectados a um motor de geração de imagens no Android; baixar um checkpoint, sozinho, não gera imagens. Modelos grandes podem não caber no espaço disponível.</div>
   </section>
 </main>
 <footer><span>História para Vídeo Total · Projeto comunitário</span><span>Offline após o primeiro carregamento</span></footer>
