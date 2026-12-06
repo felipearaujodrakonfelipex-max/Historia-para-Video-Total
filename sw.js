@@ -1,4 +1,4 @@
-const CACHE = 'historia-video-total-v2';
+const CACHE = 'historia-video-total-v3';
 const ASSETS = [
   './',
   './index.html',
