@@ -396,9 +396,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             p.style = Paint.Style.FILL
             p.color = Color.argb(218, 5, 10, 24)
             c.drawRoundRect(w * .055f, h * .82f, w * .945f, h * .955f, 18f, 18f, p)
-            bodyPaint.textAlign = Paint.Align.CENTER
-            drawWrapped(c, captionText, w * .10f, h * .865f, w * .80f, bodyPaint, 2)
             bodyPaint.textAlign = Paint.Align.LEFT
+            drawWrapped(c, captionText, w * .10f, h * .865f, w * .80f, bodyPaint, 2)
         }
         p.shader = null
         p.style = Paint.Style.FILL
