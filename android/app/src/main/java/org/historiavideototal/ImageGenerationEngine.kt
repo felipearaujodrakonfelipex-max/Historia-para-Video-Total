@@ -2,7 +2,6 @@ package org.historiavideototal
 
 import android.graphics.Bitmap
 import java.io.File
-import java.nio.ByteBuffer
 
 /** Ponte JNI para o stable-diffusion.cpp. O contexto nativo mantém o modelo carregado entre cenas. */
 internal object ImageGenerationEngine {
