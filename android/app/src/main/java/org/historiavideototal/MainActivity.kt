@@ -18,6 +18,8 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
@@ -147,7 +149,13 @@ class NativeVideoBridge(private val activity: Activity) {
             if (target.isFile && target.length() > 0L) {
                 return JSONObject().put("ok", false).put("error", "Este arquivo já está instalado.").toString()
             }
+            // Downloads of multi-GB models must use unmetered Wi-Fi only.
+            // WorkManager pauses the request when the device leaves an unmetered network.
+            val wifiOnly = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.UNMETERED)
+                .build()
             val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                .setConstraints(wifiOnly)
                 .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
                 .addTag(ModelDownloadWorker.TAG)
                 .build()
