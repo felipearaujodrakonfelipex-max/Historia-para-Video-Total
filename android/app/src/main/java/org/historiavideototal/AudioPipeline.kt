@@ -262,11 +262,16 @@ internal class AudioPipeline(private val context: Context) {
 
         while (position <= bytes.size - 8) {
             val chunkId = String(bytes, position, 4)
-            val chunkSize = (bytes[position + 4].toLong() and 0xffL) or
+            val declaredChunkSize = (bytes[position + 4].toLong() and 0xffL) or
                 ((bytes[position + 5].toLong() and 0xffL) shl 8) or
                 ((bytes[position + 6].toLong() and 0xffL) shl 16) or
                 ((bytes[position + 7].toLong() and 0xffL) shl 24)
             val chunkStart = position + 8
+            // Piper writes IEEE-float WAV files with an unspecified (0xffffffff) data length.
+            val chunkSize = if (String(bytes, position, 4) == "data" &&
+                (declaredChunkSize == 0xffffffffL || declaredChunkSize == 0L)) {
+                (bytes.size - chunkStart).toLong()
+            } else declaredChunkSize
             val chunkEnd = chunkStart.toLong() + chunkSize
             if (chunkEnd > bytes.size || chunkEnd < chunkStart) {
                 throw IllegalStateException("Chunk WAV ultrapassa o tamanho do arquivo")
