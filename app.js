@@ -530,6 +530,20 @@ function resumeModelSetup(){
   const queue=readModelSetupQueue();
   if(queue.length&&window.AndroidVideo&&typeof AndroidVideo.startModelDownload==='function')runModelSetup(queue);
 }
+function offerInitialModelSetup(){
+  if(!window.AndroidVideo||typeof AndroidVideo.getInstalledModels!=='function')return;
+  try{
+    if(localStorage.getItem('hvt-model-setup-prompted-v1')==='1')return;
+    localStorage.setItem('hvt-model-setup-prompted-v1','1');
+  }catch(_){return;}
+  const installed=getInstalledModelMap();
+  if(HVT_MODEL_IDS.every(id=>installed[id]===true))return;
+  window.setTimeout(()=>{
+    if(confirm('Bem-vindo ao História para Vídeo Total. Deseja baixar automaticamente os modelos de imagem e o Piper Miro High? O download usa somente Wi-Fi, ocupa vários GB e pode ser retomado depois. Se faltar espaço, nada será apagado dos seus projetos.')){
+      runModelSetup(HVT_MODEL_IDS.filter(id=>getInstalledModelMap()[id]!==true));
+    }
+  },1200);
+}
 
 document.querySelectorAll('[data-model-install]').forEach(button=>button.addEventListener('click',()=>{
   const id=button.dataset.modelInstall;
@@ -547,3 +561,4 @@ document.querySelectorAll('[data-model-delete]').forEach(button=>button.addEvent
 document.querySelector('[data-tab="models"]')?.addEventListener('click',refreshModelManager);
 refreshModelManager();
 resumeModelSetup();
+offerInitialModelSetup();
