@@ -60,3 +60,11 @@ O ZIP legado incluído no repositório é um snapshot anterior; use os arquivos 
 ## Licença
 
 MIT. Não há chave de API nem serviço de renderização pago obrigatório.
+
+## Gerenciador de modelos e áudio (APK Android)
+
+A aba **Modelos e áudio** permite iniciar downloads sob demanda dos arquivos de estilo visual e do modelo Kokoro. Os downloads são executados pelo WorkManager, exibem progresso, verificam o espaço livre e guardam o arquivo final em `filesDir/models` (armazenamento privado do aplicativo). Arquivos parciais ficam separados até a conclusão; o usuário pode remover cada arquivo pela própria interface. Nenhum modelo é baixado automaticamente e os pesos não são mantidos permanentemente na RAM.
+
+**Limitações desta etapa:** o gerenciador baixa e armazena os arquivos; ele ainda não integra os checkpoints Stable Diffusion ao motor de geração visual nem o LiteRT-LM Kokoro ao `AudioPipeline`. O renderizador continua usando o TTS nativo do Android até a integração e validação desses motores. O arquivo Kokoro escolhido com sufixo `Google_Tensor_G5` foi otimizado para Tensor G5 e não está validado no Exynos 1280 do Galaxy A25. O download desse arquivo não garante execução no aparelho.
+
+Os checkpoints visuais ocupam vários gigabytes. A instalação é manual, um arquivo por vez, e será bloqueada se o armazenamento não tiver espaço suficiente. Os arquivos ficam no espaço privado do app e são removidos se o aplicativo for desinstalado.
