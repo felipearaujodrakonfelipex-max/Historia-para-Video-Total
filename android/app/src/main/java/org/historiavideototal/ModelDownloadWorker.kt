@@ -114,7 +114,8 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
             }
             val finalHost = connection.url.host.lowercase()
             require(finalHost == "huggingface.co" || finalHost.endsWith(".huggingface.co") ||
-                finalHost == "xethub.hf.co" || finalHost.endsWith(".xethub.hf.co")) {
+                finalHost == "xethub.hf.co" || finalHost.endsWith(".xethub.hf.co") ||
+                finalHost == "cdn.hf.co" || finalHost.endsWith(".cdn.hf.co")) {
                 "O redirecionamento do download levou a um domínio não permitido."
             }
             val append = existing > 0L && code == HttpURLConnection.HTTP_PARTIAL
@@ -155,10 +156,9 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
                 throw IllegalStateException("Download incompleto: tamanho recebido diferente do esperado.")
             }
             require(partial.length() >= fileSpec.minimumBytes) { "O arquivo recebido está vazio ou incompleto." }
-            if (fileSpec.sha256 != null) {
-                require(sha256(partial).equals(fileSpec.sha256, true)) {
-                    "A verificação SHA-256 falhou para " + fileSpec.fileName + ". O arquivo foi rejeitado."
-                }
+            if (fileSpec.sha256 != null && !sha256(partial).equals(fileSpec.sha256, true)) {
+                partial.delete()
+                throw IllegalStateException("A verificação SHA-256 falhou para " + fileSpec.fileName + ". O arquivo foi rejeitado.")
             }
             if (target.exists() && !target.delete()) throw IllegalStateException("Não foi possível substituir o arquivo antigo.")
             if (!partial.renameTo(target)) throw IllegalStateException("Não foi possível finalizar a instalação do arquivo.")
