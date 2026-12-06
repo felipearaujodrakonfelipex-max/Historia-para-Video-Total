@@ -420,13 +420,13 @@ async function startNativeEpisode(){
 
 
 /* Integrated model installer: downloads run in Android WorkManager and are stored outside RAM. */
-const HVT_MODEL_IDS=['anime_cetus_v2','realistic_majicmix_v5','dreamcore_dreamlike_v1','audio_kokoro_universal'];
+const HVT_MODEL_IDS=['audio_piper_miro_high','dreamcore_dreamlike_v1','realistic_majicmix_v5','anime_cetus_v2'];
 const modelPollers=new Map();
 function updateModelCard(id,status,installed){
   const state=$('model-state-'+id),install=document.querySelector('[data-model-install="'+id+'"]'),remove=document.querySelector('[data-model-delete="'+id+'"]'),progress=$('model-progress-'+id);
   if(!state||!install||!remove||!progress)return;
   const workState=String(status?.state||''),pct=Math.max(0,Math.min(100,Number(status?.percent)||0));
-  if(installed){state.textContent='Arquivo instalado';install.hidden=true;remove.hidden=false;progress.hidden=true;return;}
+  if(installed){state.textContent='Modelo instalado';install.hidden=true;remove.hidden=false;progress.hidden=true;if(id==='audio_piper_miro_high'&&typeof loadNativeVoices==='function')loadNativeVoices();return;}
   if(['ENQUEUED','RUNNING','BLOCKED'].includes(workState)){
     state.textContent=workState==='RUNNING'?'Baixando…':'Na fila';install.disabled=true;install.textContent='Baixando';remove.hidden=true;progress.hidden=false;
     $('model-message-'+id).textContent=status?.message||'Baixando arquivo…';$('model-percent-'+id).textContent=pct+'%';$('model-bar-'+id).style.width=pct+'%';return;
@@ -460,6 +460,77 @@ function startModelPolling(id){
   };
   modelPollers.set(id,window.setTimeout(poll,700));
 }
+
+/* Primeira configuração: fila persistente, um modelo por vez e somente pela rede Wi-Fi. */
+const HVT_SETUP_QUEUE_KEY='hvt-model-setup-queue-v1';
+let modelSetupRunning=false;
+function readModelSetupQueue(){
+  try{const value=JSON.parse(localStorage.getItem(HVT_SETUP_QUEUE_KEY)||'[]');return Array.isArray(value)?value.filter(id=>HVT_MODEL_IDS.includes(id)):[];}
+  catch(_){return [];}
+}
+function saveModelSetupQueue(queue){
+  try{if(queue.length)localStorage.setItem(HVT_SETUP_QUEUE_KEY,JSON.stringify(queue));else localStorage.removeItem(HVT_SETUP_QUEUE_KEY);}catch(_){}
+}
+function waitForModelInstall(id){
+  return new Promise((resolve,reject)=>{
+    const poll=()=>{
+      let status={};try{status=JSON.parse(AndroidVideo.getModelStatus(id)||'{}')}catch(e){reject(new Error('Não foi possível consultar o download de '+id));return;}
+      const installed=getInstalledModelMap()[id]===true;
+      updateModelCard(id,status,installed);
+      if(installed||status.state==='SUCCEEDED'){resolve();return;}
+      if(['FAILED','CANCELLED','ERROR'].includes(status.state)){
+        reject(new Error(status.error||'Falha ao instalar '+id));return;
+      }
+      window.setTimeout(poll,1400);
+    };
+    poll();
+  });
+}
+async function runModelSetup(initialQueue){
+  if(modelSetupRunning||!window.AndroidVideo||typeof AndroidVideo.startModelDownload!=='function')return;
+  let queue=Array.isArray(initialQueue)?initialQueue.slice():readModelSetupQueue();
+  queue=queue.filter(id=>HVT_MODEL_IDS.includes(id));
+  if(!queue.length)return;
+  modelSetupRunning=true;saveModelSetupQueue(queue);
+  const button=$('setupModels'),status=$('modelSetupStatus');
+  if(button){button.disabled=true;button.textContent='Instalando modelos…';}
+  try{
+    while(queue.length){
+      const id=queue[0];
+      if(getInstalledModelMap()[id]!==true){
+        let current={};try{current=JSON.parse(AndroidVideo.getModelStatus(id)||'{}')}catch(_){}
+        if(!['ENQUEUED','RUNNING','BLOCKED'].includes(current.state)){
+          const started=JSON.parse(AndroidVideo.startModelDownload(id)||'{}');
+          if(!started.ok)throw new Error(started.error||'Não foi possível iniciar '+id);
+        }
+        if(status)status.textContent='Instalando '+id+' · um arquivo por vez';
+        await waitForModelInstall(id);
+      }
+      queue.shift();saveModelSetupQueue(queue);
+    }
+    if(status)status.textContent='Modelos baixados e instalados.';
+    if(button){button.textContent='Modelos instalados';}
+  }catch(error){
+    if(status)status.textContent='Instalação pausada: '+(error.message||'verifique o espaço livre e a conexão Wi-Fi');
+    if(button){button.disabled=false;button.textContent='Retomar instalação dos modelos';}
+    alert('A instalação foi pausada. '+(error.message||'Verifique o espaço livre e a conexão Wi-Fi.')+' Seus projetos salvos não foram alterados.');
+  }finally{
+    modelSetupRunning=false;
+    if(button&&button.textContent==='Instalando modelos…'){button.disabled=false;button.textContent='Baixar e instalar modelos automaticamente';}
+  }
+}
+$('setupModels')?.addEventListener('click',()=>{
+  const existing=readModelSetupQueue();
+  const queue=existing.length?existing:HVT_MODEL_IDS.filter(id=>getInstalledModelMap()[id]!==true);
+  if(!queue.length){$('modelSetupStatus').textContent='Todos os modelos listados já estão instalados.';return;}
+  if(!confirm('O aplicativo vai baixar os modelos de imagem e o Piper Miro High, um de cada vez, usando somente Wi-Fi. Os modelos visuais ocupam vários GB. Se faltar espaço, a fila será pausada sem apagar suas histórias ou personagens. Deseja continuar?'))return;
+  runModelSetup(queue);
+});
+function resumeModelSetup(){
+  const queue=readModelSetupQueue();
+  if(queue.length&&window.AndroidVideo&&typeof AndroidVideo.startModelDownload==='function')runModelSetup(queue);
+}
+
 document.querySelectorAll('[data-model-install]').forEach(button=>button.addEventListener('click',()=>{
   const id=button.dataset.modelInstall;
   if(!window.AndroidVideo||typeof AndroidVideo.startModelDownload!=='function'){alert('A instalação de modelos está disponível na versão APK Android.');return;}
@@ -475,3 +546,4 @@ document.querySelectorAll('[data-model-delete]').forEach(button=>button.addEvent
 }));
 document.querySelector('[data-tab="models"]')?.addEventListener('click',refreshModelManager);
 refreshModelManager();
+resumeModelSetup();
