@@ -145,9 +145,8 @@ class NativeVideoBridge(private val activity: Activity) {
         return try {
             val spec = ModelDownloadWorker.modelSpec(modelId)
                 ?: throw IllegalArgumentException("Modelo não reconhecido.")
-            val target = File(modelDirectory(), spec.fileName)
-            if (target.isFile && target.length() > 0L) {
-                return JSONObject().put("ok", false).put("error", "Este arquivo já está instalado.").toString()
+            if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
+                return JSONObject().put("ok", false).put("error", "Este modelo já está instalado.").toString()
             }
             // Downloads of multi-GB models must use unmetered Wi-Fi only.
             // WorkManager pauses the request when the device leaves an unmetered network.
@@ -190,9 +189,7 @@ class NativeVideoBridge(private val activity: Activity) {
     fun getInstalledModels(): String {
         val result = JSONObject()
         for (id in ModelDownloadWorker.allModelIds()) {
-            val spec = ModelDownloadWorker.modelSpec(id) ?: continue
-            val file = File(modelDirectory(), spec.fileName)
-            result.put(id, file.isFile && file.length() > 0L)
+            result.put(id, ModelDownloadWorker.isInstalled(activity.applicationContext, id))
         }
         return result.toString()
     }
@@ -204,10 +201,13 @@ class NativeVideoBridge(private val activity: Activity) {
                 ?: throw IllegalArgumentException("Modelo não reconhecido.")
             WorkManager.getInstance(activity.applicationContext)
                 .cancelUniqueWork(ModelDownloadWorker.uniqueName(modelId))
-            val file = File(modelDirectory(), spec.fileName)
-            val partial = File(modelDirectory(), spec.fileName + ".part")
-            val deleted = (!file.exists() || file.delete()) && (!partial.exists() || partial.delete())
-            if (!deleted) throw IllegalStateException("Não foi possível remover o arquivo.")
+            val directory = ModelDownloadWorker.modelDirectory(activity.applicationContext)
+            val deleted = spec.files.all { item ->
+                val file = File(directory, item.fileName)
+                val partial = File(directory, item.fileName + ".part")
+                (!file.exists() || file.delete()) && (!partial.exists() || partial.delete())
+            }
+            if (!deleted) throw IllegalStateException("Não foi possível remover todos os arquivos do modelo.")
             JSONObject().put("ok", true).toString()
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao remover arquivo").toString()
@@ -216,27 +216,14 @@ class NativeVideoBridge(private val activity: Activity) {
 
     @JavascriptInterface
     fun getVoices(): String {
-        val latch = CountDownLatch(1)
-        var engine: TextToSpeech? = null
-        var result = "[]"
-        engine = TextToSpeech(activity) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                try {
-                    val list = org.json.JSONArray()
-                    engine?.voices
-                        ?.filter { it.locale.language == "pt" && !it.isNetworkConnectionRequired }
-                        ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
-                        ?.forEach { voice ->
-                            list.put(JSONObject().put("name", voice.name).put("locale", voice.locale.toLanguageTag()).put("quality", voice.quality))
-                        }
-                    result = list.toString()
-                } catch (_: Exception) { }
-            }
-            latch.countDown()
+        val list = org.json.JSONArray()
+        if (ModelDownloadWorker.isInstalled(activity.applicationContext, ModelDownloadWorker.AUDIO_MODEL_ID)) {
+            list.put(JSONObject()
+                .put("name", "Piper Miro High")
+                .put("locale", "pt-BR")
+                .put("quality", 500))
         }
-        latch.await(8, TimeUnit.SECONDS)
-        try { engine?.shutdown() } catch (_: Exception) { }
-        return result
+        return list.toString()
     }
 
     @JavascriptInterface
