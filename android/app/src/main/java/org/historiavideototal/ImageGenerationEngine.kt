@@ -1,0 +1,49 @@
+package org.historiavideototal
+
+import android.graphics.Bitmap
+import java.io.File
+import java.nio.ByteBuffer
+
+/** Ponte JNI para o stable-diffusion.cpp. O contexto nativo mantém o modelo carregado entre cenas. */
+internal object ImageGenerationEngine {
+    init {
+        System.loadLibrary("hvt_image_engine")
+    }
+
+    @JvmStatic
+    private external fun nativeGenerate(
+        modelPath: String,
+        prompt: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        seed: Long
+    ): ByteArray
+
+    @JvmStatic
+    private external fun nativeRelease()
+
+    fun generateBitmap(modelFile: File, prompt: String, seed: Long, width: Int = 512, height: Int = 512): Bitmap {
+        require(modelFile.isFile && modelFile.length() > 1_000_000L) {
+            "O arquivo do modelo visual não está instalado corretamente."
+        }
+        val rgb = nativeGenerate(modelFile.absolutePath, prompt, width, height, 20, seed)
+        val expected = width * height * 3
+        check(rgb.size == expected) { "O motor retornou uma imagem incompleta." }
+        val argb = IntArray(width * height)
+        var source = 0
+        for (index in argb.indices) {
+            val red = rgb[source++].toInt() and 0xff
+            val green = rgb[source++].toInt() and 0xff
+            val blue = rgb[source++].toInt() and 0xff
+            argb[index] = (0xff shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(argb, 0, width, 0, 0, width, height)
+        }
+    }
+
+    fun release() {
+        nativeRelease()
+    }
+}
