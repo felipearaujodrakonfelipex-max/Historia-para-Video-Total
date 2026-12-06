@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
