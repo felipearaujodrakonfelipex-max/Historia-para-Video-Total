@@ -18,7 +18,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    sourceSets.getByName("main").assets.srcDir("../../piper-kotlin/third-party/espeak-ng/build")
 }
 dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("dev.ihorshevchuk.piper:piper-engine:1.0.0")
 }
