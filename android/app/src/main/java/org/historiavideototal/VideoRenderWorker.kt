@@ -8,6 +8,10 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
 import android.graphics.Canvas
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
@@ -85,6 +89,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val height = if (quality >= 720) 720 else 480
         val width = if (height == 720) 1280 else 854
         val captions = payload.optBoolean("captions", true)
+        val visualModelId = payload.optString("visualModelId", "anime_cetus_v2")
         val chars = payload.optJSONArray("characters") ?: JSONArray()
         val firstCharacter = if (chars.length() > 0) chars.optJSONObject(0) else null
         val characterName = firstCharacter?.optString("name", "H")?.take(1) ?: "H"
@@ -99,10 +104,11 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val checkpointFile = File(workDir, "checkpoint.json")
         try {
             AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
-            setForeground(createForegroundInfo("Preparando vídeo H.264"))
+            setForeground(createForegroundInfo("Gerando imagens reais das cenas com IA"))
+            val sceneImages = prepareSceneImages(scenes, chars, visualModelId, workDir)
             if (!containsTrack(videoFile, "video/")) {
                 videoFile.delete()
-                renderVideo(scenes, timings, chars, videoFile, width, height, captions, characterName, characterColor)
+                renderVideo(scenes, timings, chars, sceneImages, videoFile, width, height, captions, characterName, characterColor)
                 if (!containsTrack(videoFile, "video/")) throw IllegalStateException("A etapa de vídeo não produziu uma faixa válida")
                 writeCheckpoint(checkpointFile, "video-complete")
             } else setProgress(workDataOf("percent" to 72, "message" to "Vídeo H.264 recuperado do checkpoint"))
@@ -138,8 +144,80 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
     }
 
+    private suspend fun prepareSceneImages(
+        scenes: JSONArray,
+        characters: JSONArray,
+        modelId: String,
+        workDir: File
+    ): List<File> {
+        val modelFileName = when (modelId) {
+            "anime_cetus_v2" -> "Cetus-Mix-v2-fp16.safetensors"
+            "realistic_majicmix_v5" -> "majicmixRealistic_v5.safetensors"
+            "dreamcore_dreamlike_v1" -> "dreamlike-diffusion-1.0.safetensors"
+            else -> throw IllegalArgumentException("Estilo visual não reconhecido.")
+        }
+        if (!ModelDownloadWorker.isInstalled(applicationContext, modelId)) {
+            throw IllegalStateException("O modelo visual escolhido ainda não está instalado. Abra Modelos e instale o estilo selecionado.")
+        }
+        val modelFile = ModelDownloadWorker.modelFile(applicationContext, modelId, modelFileName)
+            ?: throw IllegalStateException("O arquivo do modelo visual não foi encontrado.")
+        val stylePrompt = when (modelId) {
+            "anime_cetus_v2" -> "anime illustration, high quality Japanese animation, expressive character design, detailed anime background, cinematic composition"
+            "realistic_majicmix_v5" -> "photorealistic cinematic photography, natural lighting, realistic materials, detailed environment, professional film still"
+            else -> "dreamcore surreal fantasy, ethereal atmosphere, liminal dreamlike environment, poetic cinematic composition, intricate details"
+        }
+        val castPrompt = buildString {
+            for (index in 0 until characters.length()) {
+                val item = characters.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                val description = item.optString("description").trim()
+                if (name.isNotBlank() && description.isNotBlank()) append("$name: $description. ")
+            }
+        }.take(900)
+        val output = ArrayList<File>(scenes.length())
+        for (index in 0 until scenes.length()) {
+            if (isStopped) throw InterruptedException("Geração de imagens cancelada")
+            val target = File(workDir, "scene-image-%04d.png".format(index + 1))
+            var cached = false
+            if (target.isFile && target.length() > 8_000L) {
+                val existing = BitmapFactory.decodeFile(target.absolutePath)
+                if (existing != null && existing.width >= 256 && existing.height >= 256) {
+                    existing.recycle()
+                    cached = true
+                } else {
+                    existing?.recycle()
+                    target.delete()
+                }
+            }
+            if (!cached) {
+                val scene = scenes.optJSONObject(index) ?: JSONObject()
+                val description = scene.optString("text", scene.optString("description", "Cena ${index + 1}")).trim()
+                val prompt = "$stylePrompt. Scene: $description. Characters and appearance: $castPrompt. coherent visual storytelling, rich detailed environment, balanced framing, no text, no watermark"
+                    .take(1800)
+                setProgress(workDataOf("percent" to (3 + (index * 24 / scenes.length().coerceAtLeast(1))),
+                    "message" to "Gerando imagem IA da cena ${index + 1}/${scenes.length()}"))
+                val bitmap = ImageGenerationEngine.generateBitmap(modelFile, prompt, 42000L + index.toLong())
+                val temp = File(workDir, target.name + ".tmp")
+                try {
+                    FileOutputStream(temp).use { stream ->
+                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                            throw IllegalStateException("Não foi possível salvar a imagem gerada da cena ${index + 1}.")
+                        }
+                        stream.fd.sync()
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+                if (target.exists() && !target.delete()) throw IllegalStateException("Não foi possível substituir a imagem temporária.")
+                if (!temp.renameTo(target)) throw IllegalStateException("Não foi possível finalizar a imagem da cena ${index + 1}.")
+            }
+            output.add(target)
+        }
+        return output
+    }
+
     private fun renderVideo(
-        scenes: JSONArray, timings: List<EpisodeTimeline.SceneTiming>, characters: JSONArray, file: File, width: Int, height: Int,
+        scenes: JSONArray, timings: List<EpisodeTimeline.SceneTiming>, characters: JSONArray, sceneImages: List<File>, file: File, width: Int, height: Int,
         captions: Boolean, character: String, characterColor: Int
     ) {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -186,6 +264,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 val scene = scenes.optJSONObject(sceneIndex) ?: JSONObject()
                 val text = scene.optString("text", "Cena ${sceneIndex + 1}")
                 val sceneFrameCount = frameCounts.getOrElse(sceneIndex) { 1 }
+                val sceneBitmap = BitmapFactory.decodeFile(sceneImages[sceneIndex].absolutePath)
+                    ?: throw IllegalStateException("Não foi possível abrir a imagem gerada para a cena ${sceneIndex + 1}.")
                 for (localFrame in 0 until sceneFrameCount) {
                     if (isStopped) throw InterruptedException("Renderização cancelada")
                     val sceneTimeMs = localFrame * 1000L / 24L
@@ -202,7 +282,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
-                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, backgrounds, frameCharacters, character, characterColor, captions, paint, small, body, shape)
+                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, sceneBitmap, backgrounds, frameCharacters, character, characterColor, captions, paint, small, body, shape)
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
                     }
@@ -217,6 +297,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val waitNs = targetNs - System.nanoTime()
                     if (waitNs > 0) Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
                 }
+                sceneBitmap.recycle()
             }
             encoder.signalEndOfInputStream()
             while (!outputEos) {
@@ -356,33 +437,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
 
     private fun drawFrame(
         c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, frame: Int, progressFraction: Float, text: String, captionText: String,
-        backgrounds: Array<android.graphics.Shader>, characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
+        sceneImage: Bitmap, backgrounds: Array<android.graphics.Shader>, characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
         titlePaint: Paint, smallPaint: Paint, bodyPaint: Paint, p: Paint
     ) {
-        val phase = frame / 24f
-        // The hardware Canvas requires a complete frame; the expanded background
-        // also covers the edges while the camera drifts horizontally.
-        c.save()
-        c.translate((kotlin.math.sin(phase * .18f) * w * .012f).toFloat(), 0f)
-        p.alpha = 255
-        p.shader = backgrounds[sceneIndex % backgrounds.size]
-        c.drawRect(-w * .02f, 0f, w * 1.02f, h.toFloat(), p)
-        p.shader = null
-        p.color = Color.argb(60, 180, 145, 255)
-        c.drawCircle(w*.78f,h*.28f,min(w,h)*(.19f + .012f*kotlin.math.sin(phase*2)),p)
-        val count = characters.length().coerceAtMost(3)
-        if (count == 0) {
-            drawAnimatedCharacter(c, p, character, characterColor, w*.24f, h*.56f, phase, w, h)
+        // A imagem gerada pelo checkpoint é o cenário e contém os personagens da cena.
+        // O recorte central preserva a proporção do vídeo sem desenhar bonecos artificiais.
+        val imageRatio = sceneImage.width.toFloat() / sceneImage.height.toFloat()
+        val targetRatio = w.toFloat() / h.toFloat()
+        val sourceRect = if (imageRatio > targetRatio) {
+            val cropWidth = (sceneImage.height * targetRatio).toInt().coerceAtLeast(1)
+            val left = (sceneImage.width - cropWidth) / 2
+            Rect(left, 0, left + cropWidth, sceneImage.height)
         } else {
-            for (i in 0 until count) {
-                val item = characters.optJSONObject(i) ?: JSONObject()
-                val name = item.optString("name", "P").take(1).ifBlank { "P" }
-                val color = try { Color.parseColor(item.optString("color", "#9b8cff")) } catch (_: Exception) { Color.rgb(155,140,255) }
-                val x = w * (if (count == 1) .24f else .19f + i * .19f)
-                drawAnimatedCharacter(c, p, name, color, x, h*.56f, phase + i*.8f, w, h)
-            }
+            val cropHeight = (sceneImage.width / targetRatio).toInt().coerceAtLeast(1)
+            val top = (sceneImage.height - cropHeight) / 2
+            Rect(0, top, sceneImage.width, top + cropHeight)
         }
-        c.restore()
+        p.style = Paint.Style.FILL
+        p.shader = null
+        p.alpha = 255
+        p.isFilterBitmap = true
+        c.drawBitmap(sceneImage, sourceRect, RectF(0f, 0f, w.toFloat(), h.toFloat()), p)
         c.drawText("CENA ${sceneIndex+1} / $total",w*.42f,h*.28f,smallPaint)
         drawWrapped(c, text, w*.42f,h*.40f,w*.51f,titlePaint,3)
         if (captions) {
