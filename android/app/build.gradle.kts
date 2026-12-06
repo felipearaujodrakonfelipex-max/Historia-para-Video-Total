@@ -20,7 +20,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-
+    defaultConfig {
+        ndk { abiFilters += listOf("arm64-v8a") }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DSDCPP_SOURCE_DIR=${rootProject.projectDir.parentFile.resolve("stable-diffusion.cpp").absolutePath}"
+                )
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
+    }
 }
 dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
