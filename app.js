@@ -386,6 +386,7 @@ async function startNativeEpisode(){
   try{
     const payload={title:$('episodeTitle').value.trim()||'Meu episódio',scenes,characters,
       secondsPerScene:Number($('sceneSeconds').value),height:Number($('videoQuality').value),
+      visualModelId:$('imageStyle')?.value||'anime_cetus_v2',
       captions:$('burnCaptions').checked};
     const serializedPayload=JSON.stringify(payload);
     const payloadBytes=new TextEncoder().encode(serializedPayload).length;
