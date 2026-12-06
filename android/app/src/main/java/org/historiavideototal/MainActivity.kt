@@ -19,6 +19,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import org.json.JSONObject
@@ -131,6 +132,77 @@ class NativeVideoBridge(private val activity: Activity) {
         } catch (e: Exception) {
             inputFile?.delete()
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao iniciar").toString()
+        }
+    }
+
+
+    private fun modelDirectory(): File = File(activity.applicationContext.filesDir, "models")
+
+    @JavascriptInterface
+    fun startModelDownload(modelId: String): String {
+        return try {
+            val spec = ModelDownloadWorker.modelSpec(modelId)
+                ?: throw IllegalArgumentException("Modelo não reconhecido.")
+            val target = File(modelDirectory(), spec.fileName)
+            if (target.isFile && target.length() > 0L) {
+                return JSONObject().put("ok", false).put("error", "Este arquivo já está instalado.").toString()
+            }
+            val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
+                .addTag(ModelDownloadWorker.TAG)
+                .build()
+            WorkManager.getInstance(activity.applicationContext).enqueueUniqueWork(
+                ModelDownloadWorker.uniqueName(modelId), ExistingWorkPolicy.KEEP, request
+            )
+            JSONObject().put("ok", true).put("workId", request.id.toString()).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Não foi possível iniciar a instalação.").toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun getModelStatus(modelId: String): String {
+        return try {
+            if (ModelDownloadWorker.modelSpec(modelId) == null) return JSONObject().put("state", "NOT_FOUND").toString()
+            val infos = WorkManager.getInstance(activity.applicationContext)
+                .getWorkInfosForUniqueWork(ModelDownloadWorker.uniqueName(modelId)).get(3, TimeUnit.SECONDS)
+            val info = infos.firstOrNull()
+            if (info == null) JSONObject().put("state", "NOT_FOUND").toString()
+            else JSONObject().put("state", info.state.name)
+                .put("percent", info.progress.getInt("percent", if (info.state.isFinished) 100 else 0))
+                .put("message", info.progress.getString("message") ?: "")
+                .put("error", info.outputData.getString("error") ?: "")
+                .toString()
+        } catch (e: Exception) {
+            JSONObject().put("state", "ERROR").put("error", e.message ?: "Falha ao consultar download").toString()
+        }
+    }
+
+    @JavascriptInterface
+    fun getInstalledModels(): String {
+        val result = JSONObject()
+        for (id in ModelDownloadWorker.allModelIds()) {
+            val spec = ModelDownloadWorker.modelSpec(id) ?: continue
+            val file = File(modelDirectory(), spec.fileName)
+            result.put(id, file.isFile && file.length() > 0L)
+        }
+        return result.toString()
+    }
+
+    @JavascriptInterface
+    fun deleteModel(modelId: String): String {
+        return try {
+            val spec = ModelDownloadWorker.modelSpec(modelId)
+                ?: throw IllegalArgumentException("Modelo não reconhecido.")
+            WorkManager.getInstance(activity.applicationContext)
+                .cancelUniqueWork(ModelDownloadWorker.uniqueName(modelId))
+            val file = File(modelDirectory(), spec.fileName)
+            val partial = File(modelDirectory(), spec.fileName + ".part")
+            val deleted = (!file.exists() || file.delete()) && (!partial.exists() || partial.delete())
+            if (!deleted) throw IllegalStateException("Não foi possível remover o arquivo.")
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Falha ao remover arquivo").toString()
         }
     }
 
