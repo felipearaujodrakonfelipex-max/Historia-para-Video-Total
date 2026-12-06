@@ -51,6 +51,14 @@ jobs:
           path: piper-kotlin
           submodules: recursive
 
+      - name: Baixar motor de geração de imagens
+        uses: actions/checkout@v6
+        with:
+          repository: leejet/stable-diffusion.cpp
+          ref: master
+          path: stable-diffusion.cpp
+          submodules: recursive
+
       - name: Configurar JDK 17
         uses: actions/setup-java@v5
         with:
