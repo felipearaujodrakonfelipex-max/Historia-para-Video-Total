@@ -125,7 +125,7 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     ProgressBridge bridge{env, env->FindClass("org/historiavideototal/ImageGenerationEngine"), nullptr};
     if (bridge.engine_class) {
         bridge.method = env->GetStaticMethodID(bridge.engine_class, "onNativeProgress",
-            "(Ljava/lang/String;IILjava/lang/String;)V");
+            "(Ljava/lang/String;IILjava/lang/String;JF)V");
     }
     sd_progress_options_t progress_options{};
     progress_options.console_progress = false;
