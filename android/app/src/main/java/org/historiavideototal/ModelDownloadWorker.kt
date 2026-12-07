@@ -93,7 +93,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    private fun downloadFile(spec: ModelSpec, fileSpec: ModelFileSpec, fileIndex: Int, directory: File) {
+    private suspend fun downloadFile(spec: ModelSpec, fileSpec: ModelFileSpec, fileIndex: Int, directory: File) {
         val target = File(directory, fileSpec.fileName)
         val partial = File(directory, fileSpec.fileName + ".part")
         var connection: HttpURLConnection? = null
