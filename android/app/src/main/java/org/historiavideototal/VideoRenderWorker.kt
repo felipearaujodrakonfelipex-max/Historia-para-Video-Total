@@ -47,6 +47,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     companion object {
         const val KEY_PAYLOAD = "episode_payload" // Legacy compatibility.
         const val KEY_PAYLOAD_FILE = "episode_payload_file"
+        const val KEY_MODEL_DOWNLOAD_WORK_ID = "model_download_work_id"
         const val TAG = "hvt-native-render"
         private const val CHANNEL = "hvt_render"
         private const val NOTIFICATION_ID = 2202
