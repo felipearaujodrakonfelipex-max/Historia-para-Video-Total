@@ -129,7 +129,7 @@ jobs:
             echo "Data UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Java: $(java -version 2>&1 | head -n 1)"
             echo "Gradle: $(cd android && ./gradlew --version | grep '^Gradle ' | head -n 1)"
-            echo 'AGP: 8.9.1'
+            echo 'AGP: 8.9.2'
             echo 'Kotlin Android: 2.1.10'
             echo 'compileSdk: 35'
             echo 'minSdk: 28'
