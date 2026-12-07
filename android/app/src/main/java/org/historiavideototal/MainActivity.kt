@@ -123,14 +123,54 @@ class NativeVideoBridge(private val activity: Activity) {
                 if (temporary.exists()) temporary.delete()
             }
 
-            // WorkManager Data is deliberately kept small: only a private file path is passed.
-            val input = workDataOf(VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath)
-            val request = OneTimeWorkRequestBuilder<VideoRenderWorker>()
-                .setInputData(input)
+            // The selected visual model is downloaded automatically before rendering.
+            // Large checkpoints are downloaded only on unmetered Wi-Fi; WorkManager
+            // keeps the dependent render request waiting until installation succeeds.
+            val modelId = parsed.optString("visualModelId", "anime_cetus_v2")
+            require(ModelDownloadWorker.modelSpec(modelId) != null) {
+                "O estilo visual selecionado não é reconhecido."
+            }
+            val manager = WorkManager.getInstance(activity.applicationContext)
+            val renderInput = workDataOf(
+                VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath
+            )
+            val renderBuilder = OneTimeWorkRequestBuilder<VideoRenderWorker>()
+                .setInputData(renderInput)
                 .addTag(VideoRenderWorker.TAG)
-                .build()
-            WorkManager.getInstance(activity.applicationContext).enqueue(request)
-            JSONObject().put("ok", true).put("workId", request.id.toString()).toString()
+            val renderRequest = renderBuilder.build()
+
+            if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
+                manager.enqueue(renderRequest)
+            } else {
+                val wifiOnly = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.UNMETERED)
+                    .build()
+                val downloadRequest = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                    .setConstraints(wifiOnly)
+                    .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
+                    .addTag(ModelDownloadWorker.TAG)
+                    .build()
+                val dependentRender = OneTimeWorkRequestBuilder<VideoRenderWorker>()
+                    .setInputData(workDataOf(
+                        VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath,
+                        VideoRenderWorker.KEY_MODEL_DOWNLOAD_WORK_ID to downloadRequest.id.toString()
+                    ))
+                    .addTag(VideoRenderWorker.TAG)
+                    .build()
+                manager.beginUniqueWork(
+                    "hvt-episode-$id",
+                    ExistingWorkPolicy.KEEP,
+                    downloadRequest
+                ).then(dependentRender).enqueue()
+                JSONObject()
+                    .put("ok", true)
+                    .put("workId", dependentRender.id.toString())
+                    .put("message", "Baixando o modelo visual antes de renderizar.")
+                    .toString()
+            }.let { result ->
+                if (result is JSONObject) result.toString()
+                else JSONObject().put("ok", true).put("workId", renderRequest.id.toString()).toString()
+            }
         } catch (e: Exception) {
             inputFile?.delete()
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao iniciar").toString()
@@ -247,13 +287,37 @@ class NativeVideoBridge(private val activity: Activity) {
                 .getWorkInfoById(UUID.fromString(workId))
                 .get(3, TimeUnit.SECONDS)
             if (info == null) JSONObject().put("state", "NOT_FOUND").toString()
-            else JSONObject()
-                .put("state", info.state.name)
-                .put("percent", info.progress.getInt("percent", 0))
-                .put("message", info.progress.getString("message") ?: "")
-                .put("uri", info.outputData.getString("uri") ?: "")
-                .put("error", info.outputData.getString("error") ?: "")
-                .toString()
+            else {
+                val downloadId = info.inputData.getString(VideoRenderWorker.KEY_MODEL_DOWNLOAD_WORK_ID)
+                val downloadInfo = downloadId?.let {
+                    WorkManager.getInstance(activity.applicationContext)
+                        .getWorkInfoById(UUID.fromString(it)).get(3, TimeUnit.SECONDS)
+                }
+                if (downloadInfo != null && !downloadInfo.state.isFinished) {
+                    JSONObject()
+                        .put("state", "RUNNING")
+                        .put("percent", downloadInfo.progress.getInt("percent", 0))
+                        .put("message", downloadInfo.progress.getString("message")
+                            ?: "Aguardando Wi-Fi para baixar o modelo visual.")
+                        .toString()
+                } else if (downloadInfo != null && downloadInfo.state != androidx.work.WorkInfo.State.SUCCEEDED) {
+                    JSONObject()
+                        .put("state", "FAILED")
+                        .put("percent", 0)
+                        .put("error", downloadInfo.outputData.getString("error")
+                            ?: "Não foi possível instalar o modelo visual.")
+                        .toString()
+                } else {
+                    JSONObject()
+                        .put("state", info.state.name)
+                        .put("percent", info.progress.getInt("percent", if (downloadInfo?.state == androidx.work.WorkInfo.State.SUCCEEDED) 100 else 0))
+                        .put("message", info.progress.getString("message")
+                            ?: if (downloadInfo?.state == androidx.work.WorkInfo.State.SUCCEEDED) "Modelo instalado; preparando geração das imagens." else "")
+                        .put("uri", info.outputData.getString("uri") ?: "")
+                        .put("error", info.outputData.getString("error") ?: "")
+                        .toString()
+                }
+            }
         } catch (_: java.util.concurrent.TimeoutException) {
             // A slow first WorkManager database query is not a render failure.
             JSONObject().put("state", "RUNNING").put("message", "Aguardando atualização do progresso").toString()
