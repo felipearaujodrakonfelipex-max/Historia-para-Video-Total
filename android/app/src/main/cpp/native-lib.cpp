@@ -58,6 +58,7 @@ bool ensure_context(const std::string& model_path, std::string& error) {
     }
     sd_status_t status = sd_opt_set_string(options, "model_path", model_path.c_str());
     if (status == SD_STATUS_OK) status = sd_opt_set_int(options, "n_threads", 6);
+    if (status == SD_STATUS_OK) status = sd_opt_set_bool(options, "enable_mmap", true);
     if (status == SD_STATUS_OK) status = sd_ctx_create(options, &g_context);
     sd_opt_free(options);
     if (status != SD_STATUS_OK || !g_context) {
