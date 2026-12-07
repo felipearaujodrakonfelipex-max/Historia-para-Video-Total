@@ -34,6 +34,12 @@ import java.nio.ByteBuffer
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancelAndJoin
+import android.os.SystemClock
 
 /**
  * Native local renderer: draws every story scene into an AVC/H.264 MP4 using
@@ -196,25 +202,44 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val sceneSpan = maxOf(1, ((index + 1) * 24 / sceneCount) - (index * 24 / sceneCount))
                     setProgress(workDataOf("percent" to basePercent,
                         "message" to "Carregando o modelo IA para a cena ${index + 1}/${scenes.length()}"))
-                    val bitmap = ImageGenerationEngine.generateBitmap(
-                        modelFile, prompt, 42000L + index.toLong(),
-                        onProgress = { stage, completed, total, detail ->
-                            val fraction = if (total > 0) (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
-                            val percent = (basePercent + (sceneSpan * fraction).toInt()).coerceIn(basePercent, basePercent + sceneSpan)
-                            val stageLabel = when (stage.lowercase()) {
-                                "loading" -> "Carregando pesos do modelo"
-                                "conditioning" -> "Preparando descrição da cena"
-                                "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
-                                "vae_decode" -> "Finalizando imagem"
-                                "encoding" -> "Codificando imagem"
-                                else -> detail.ifBlank { "Processando imagem com IA" }
+                    val bitmap = coroutineScope {
+                        val loadStartedAt = SystemClock.elapsedRealtime()
+                        val heartbeat = launch(Dispatchers.IO) {
+                            while (isActive) {
+                                delay(10_000)
+                                val elapsedSeconds = ((SystemClock.elapsedRealtime() - loadStartedAt) / 1000L)
+                                setProgress(workDataOf(
+                                    "percent" to basePercent,
+                                    "message" to "Carregando modelo IA · cena ${index + 1}/${scenes.length()} · ${elapsedSeconds}s nesta etapa"
+                                ))
                             }
-                            setProgressAsync(workDataOf(
-                                "percent" to percent,
-                                "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
-                            ))
                         }
-                    )
+                        try {
+                            withContext(Dispatchers.IO) {
+                                ImageGenerationEngine.generateBitmap(
+                                    modelFile, prompt, 42000L + index.toLong(),
+                                    onProgress = { stage, completed, total, detail ->
+                                        val fraction = if (total > 0) (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
+                                        val percent = (basePercent + (sceneSpan * fraction).toInt()).coerceIn(basePercent, basePercent + sceneSpan)
+                                        val stageLabel = when (stage.lowercase()) {
+                                            "loading" -> "Carregando pesos do modelo"
+                                            "conditioning" -> "Preparando descrição da cena"
+                                            "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
+                                            "vae_decode" -> "Finalizando imagem"
+                                            "encoding" -> "Codificando imagem"
+                                            else -> detail.ifBlank { "Processando imagem com IA" }
+                                        }
+                                        setProgressAsync(workDataOf(
+                                            "percent" to percent,
+                                            "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
+                                        ))
+                                    }
+                                )
+                            }
+                        } finally {
+                            heartbeat.cancelAndJoin()
+                        }
+                    }
                     val temp = File(workDir, target.name + ".tmp")
                     try {
                         FileOutputStream(temp).use { stream ->
