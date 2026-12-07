@@ -13,6 +13,27 @@ std::mutex g_mutex;
 sd_ctx_t* g_context = nullptr;
 std::string g_model_path;
 
+struct ProgressBridge {
+    JNIEnv* env;
+    jclass engine_class;
+    jmethodID method;
+};
+
+void native_progress(const sd_generation_progress_t* progress, void* userdata) {
+    if (!progress || !userdata) return;
+    auto* bridge = static_cast<ProgressBridge*>(userdata);
+    if (!bridge->env || !bridge->method) return;
+    jstring stage = bridge->env->NewStringUTF(progress->stage ? progress->stage : "processing");
+    jstring detail = bridge->env->NewStringUTF(progress->detail ? progress->detail : "");
+    if (stage && detail) {
+        bridge->env->CallStaticVoidMethod(bridge->engine_class, bridge->method,
+            stage, static_cast<jint>(progress->completed), static_cast<jint>(progress->total), detail);
+    }
+    if (stage) bridge->env->DeleteLocalRef(stage);
+    if (detail) bridge->env->DeleteLocalRef(detail);
+    if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
+}
+
 void throw_java(JNIEnv* env, const std::string& message) {
     jclass cls = env->FindClass("java/lang/IllegalStateException");
     if (cls) env->ThrowNew(cls, message.c_str());
@@ -91,7 +112,21 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "seed", seed);
     if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "sample.steps", steps);
     if (status == SD_STATUS_OK) status = sd_opt_set_string(image_options, "sample.method", "euler");
+
+    ProgressBridge bridge{env, env->FindClass("org/historiavideototal/ImageGenerationEngine"), nullptr};
+    if (bridge.engine_class) {
+        bridge.method = env->GetStaticMethodID(bridge.engine_class, "onNativeProgress",
+            "(Ljava/lang/String;IILjava/lang/String;)V");
+    }
+    sd_progress_options_t progress_options{};
+    progress_options.console_progress = false;
+    progress_options.preview.mode = "none";
+    if (status == SD_STATUS_OK) {
+        status = sd_ctx_set_progress_callback(g_context, native_progress, &bridge, &progress_options);
+    }
     if (status == SD_STATUS_OK) status = sd_generate_image(g_context, image_options, &result);
+    sd_ctx_set_progress_callback(g_context, nullptr, nullptr, nullptr);
+    if (bridge.engine_class) env->DeleteLocalRef(bridge.engine_class);
     sd_opt_free(image_options);
 
     if (status != SD_STATUS_OK || !result || sd_result_get_image_count(result) < 1) {
