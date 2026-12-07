@@ -61,13 +61,40 @@ O ZIP legado incluído no repositório é um snapshot anterior; use os arquivos 
 
 MIT. Não há chave de API nem serviço de renderização pago obrigatório.
 
-## Instalação de modelos e motores locais (APK Android)
+## Modelos locais e geração automática (APK Android)
 
-Na primeira abertura, o APK pergunta se o usuário deseja baixar os modelos do episódio. A fila é persistida, baixa um modelo por vez e usa somente Wi-Fi (WorkManager com rede não tarifada). Se faltar espaço, a instalação pausa sem apagar projetos, roteiros, cenas ou personagens. Os arquivos ficam no armazenamento privado do app e downloads incompletos podem ser retomados.
+O APK foi ampliado para preparar e utilizar modelos locais no próprio aparelho, sem exigir conta, chave de API ou servidor de geração.
 
-- Áudio: Piper Miro High pt-BR, composto por `pt_BR-miro-high.onnx` e `pt_BR-miro-high.onnx.json`. O SHA-256 do modelo ONNX é verificado antes da instalação. O `AudioPipeline` usa Piper JNI + ONNX Runtime + eSpeak NG e converte o WAV float do Piper para PCM/AAC no MP4.
-- Imagem: os três checkpoints CetusMix, MajicMIX e Dreamlike continuam sendo arquivos de modelo. **O motor Android de geração de imagens ainda não está conectado ao renderizador**; baixar esses checkpoints não gera imagens por si só. O renderizador atual ainda desenha os fundos procedurais enquanto essa integração não for concluída.
+### Modelos visuais
 
-O build do APK busca `piper-tts-apps/piper-kotlin`, inicializa os submódulos nativos, prepara ONNX Runtime/eSpeak NG e inclui os dados de pronúncia no APK. O build ainda precisa ser aprovado no GitHub Actions e testado fisicamente no Galaxy A25 antes de considerar o áudio validado.
+O aplicativo oferece três estilos selecionáveis:
 
-**Licenças de terceiros:** o motor Piper Kotlin usa GPL-3.0-or-later. O modelo Piper Miro High é CC BY-NC-SA 4.0 (uso não comercial; atribuição e compartilhamento pela mesma licença). Consulte as licenças dos checkpoints visuais nos respectivos repositórios antes de redistribuir modelos ou APKs que os incluam.
+- **Anime:** CetusMix V2 FP16 (`Cetus-Mix-v2-fp16.safetensors`).
+- **Realista:** MajicMIX Realistic V5 FP16 (`majicmixRealistic_v5.safetensors`).
+- **Dreamcore:** Dreamlike Diffusion 1.0 FP16 (`dreamlike-diffusion-1.0.safetensors`).
+
+Quando o modelo visual escolhido ainda não está instalado, o fluxo Android cria uma tarefa de download e coloca a renderização na fila para começar depois da instalação. O download exige rede Wi-Fi não tarifada, mostra o progresso, valida os arquivos e mantém arquivos parciais para permitir retomada. Os modelos são guardados no armazenamento privado do aplicativo.
+
+O motor nativo baseado em **stable-diffusion.cpp**, integrado ao Android por JNI, prepara as imagens das cenas a partir do checkpoint selecionado. O renderizador Android utiliza as imagens geradas como parte da composição do vídeo. A geração real, o desempenho e a compatibilidade de cada checkpoint ainda precisam ser confirmados em execução no aparelho; a existência do código e uma compilação bem-sucedida, isoladamente, não comprovam esses testes.
+
+### Voz em português brasileiro
+
+- **Piper Miro High pt-BR**, com os arquivos `pt_BR-miro-high.onnx` e `pt_BR-miro-high.onnx.json`.
+- O download e a instalação do modelo de voz são locais. O arquivo ONNX tem verificação SHA-256.
+- O `AudioPipeline` integra o Piper ao fluxo Android e prepara o áudio para a faixa AAC do MP4.
+- Miro High é uma voz pt-BR única; não representa vários timbres independentes para cada personagem.
+
+### Fila de renderização e acompanhamento
+
+- WorkManager coordena o download do modelo e a tarefa de renderização dependente.
+- A interface Android consulta o estado e o progresso das tarefas.
+- O vídeo usa o pipeline nativo Android com MediaCodec H.264, MediaMuxer e MediaStore.
+- A seleção e a instalação de modelos não devem apagar projetos, roteiros, cenas ou personagens existentes.
+
+### Estado da validação
+
+As alterações mais recentes também corrigem problemas encontrados na compilação Kotlin: importação de `ByteBuffer`, consulta de estado do WorkManager e chamadas suspensas de progresso/notificação no worker de download. A compilação do APK após essas correções ainda precisa terminar com sucesso no GitHub Actions. Depois disso, é necessário instalar e testar o APK no aparelho para validar download, inferência dos modelos, áudio e exportação MP4.
+
+O workflow prepara Piper e stable-diffusion.cpp e compila o APK debug. Consulte [ANDROID-CLOUD-BUILD.md](ANDROID-CLOUD-BUILD.md).
+
+**Licenças de terceiros:** verifique as licenças do Piper Kotlin, do modelo Piper Miro High e de cada checkpoint visual nos respectivos repositórios antes de redistribuir modelos ou APKs que os incluam.
