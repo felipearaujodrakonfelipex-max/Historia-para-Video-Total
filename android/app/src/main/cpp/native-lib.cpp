@@ -25,9 +25,17 @@ void native_progress(const sd_generation_progress_t* progress, void* userdata) {
     if (!bridge->env || !bridge->method) return;
     jstring stage = bridge->env->NewStringUTF(progress->stage ? progress->stage : "processing");
     jstring detail = bridge->env->NewStringUTF(progress->detail ? progress->detail : "");
+    jlong bytes_processed = 0;
+    jfloat elapsed_seconds = 0.0f;
+    if (progress->stage && std::string(progress->stage) == "loading" && progress->stage_data) {
+        const auto* loading = static_cast<const sd_loading_progress_t*>(progress->stage_data);
+        bytes_processed = static_cast<jlong>(loading->bytes_processed);
+        elapsed_seconds = static_cast<jfloat>(loading->elapsed_seconds);
+    }
     if (stage && detail) {
         bridge->env->CallStaticVoidMethod(bridge->engine_class, bridge->method,
-            stage, static_cast<jint>(progress->completed), static_cast<jint>(progress->total), detail);
+            stage, static_cast<jint>(progress->completed), static_cast<jint>(progress->total),
+            detail, bytes_processed, elapsed_seconds);
     }
     if (stage) bridge->env->DeleteLocalRef(stage);
     if (detail) bridge->env->DeleteLocalRef(detail);
