@@ -222,7 +222,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                                         val fraction = if (total > 0) (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
                                         val percent = (basePercent + (sceneSpan * fraction).toInt()).coerceIn(basePercent, basePercent + sceneSpan)
                                         val stageLabel = when (stage.lowercase()) {
-                                            "loading" -> "Carregando pesos do modelo"
+                                            "loading" -> if (detail.isNotBlank()) "Carregando pesos do modelo · $detail" else "Carregando pesos do modelo"
                                             "conditioning" -> "Preparando descrição da cena"
                                             "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
                                             "vae_decode" -> "Finalizando imagem"
