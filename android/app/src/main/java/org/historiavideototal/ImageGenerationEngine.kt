@@ -8,8 +8,12 @@ internal object ImageGenerationEngine {
     @Volatile private var progressListener: ((String, Int, Int, String) -> Unit)? = null
 
     @JvmStatic
-    fun onNativeProgress(stage: String?, completed: Int, total: Int, detail: String?) {
-        try { progressListener?.invoke(stage ?: "processing", completed, total, detail ?: "") } catch (_: Exception) { }
+    fun onNativeProgress(stage: String?, completed: Int, total: Int, detail: String?,
+        bytesProcessed: Long, elapsedSeconds: Float) {
+        val extra = if (bytesProcessed > 0L) " · " + (bytesProcessed / (1024.0 * 1024.0)).toInt() + " MB lidos" else ""
+        val timed = if (elapsedSeconds > 0f) " · " + elapsedSeconds.toInt() + "s" else ""
+        val message = (detail ?: "") + extra + timed
+        try { progressListener?.invoke(stage ?: "processing", completed, total, message) } catch (_: Exception) { }
     }
     init {
         System.loadLibrary("hvt_image_engine")
