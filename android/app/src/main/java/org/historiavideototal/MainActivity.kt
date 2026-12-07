@@ -139,8 +139,12 @@ class NativeVideoBridge(private val activity: Activity) {
                 .addTag(VideoRenderWorker.TAG)
             val renderRequest = renderBuilder.build()
 
-            if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
+            val response = if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
                 manager.enqueue(renderRequest)
+                JSONObject()
+                    .put("ok", true)
+                    .put("workId", renderRequest.id.toString())
+                    .put("message", "Modelo já instalado; iniciando renderização.")
             } else {
                 val wifiOnly = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.UNMETERED)
@@ -166,11 +170,8 @@ class NativeVideoBridge(private val activity: Activity) {
                     .put("ok", true)
                     .put("workId", dependentRender.id.toString())
                     .put("message", "Baixando o modelo visual antes de renderizar.")
-                    .toString()
-            }.let { result ->
-                if (result is JSONObject) result.toString()
-                else JSONObject().put("ok", true).put("workId", renderRequest.id.toString()).toString()
             }
+            response.toString()
         } catch (e: Exception) {
             inputFile?.delete()
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao iniciar").toString()
