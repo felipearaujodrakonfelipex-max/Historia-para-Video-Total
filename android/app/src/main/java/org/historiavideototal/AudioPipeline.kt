@@ -11,6 +11,7 @@ import dev.ihorshevchuk.piper.engine.PiperEngine
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 
 /** Piper Miro High offline TTS -> PCM timeline -> AAC. No network/API dependency is used during rendering. */
 internal class AudioPipeline(private val context: Context) {
