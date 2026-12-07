@@ -284,46 +284,40 @@ class NativeVideoBridge(private val activity: Activity) {
     @JavascriptInterface
     fun getStatus(workId: String): String {
         return try {
-            val info = WorkManager.getInstance(activity.applicationContext)
-                .getWorkInfoById(UUID.fromString(workId))
-                .get(3, TimeUnit.SECONDS)
-            if (info == null) JSONObject().put("state", "NOT_FOUND").toString()
-            else {
-                val downloadId = info.inputData.getString(VideoRenderWorker.KEY_MODEL_DOWNLOAD_WORK_ID)
-                val downloadInfo = downloadId?.let {
-                    WorkManager.getInstance(activity.applicationContext)
-                        .getWorkInfoById(UUID.fromString(it)).get(3, TimeUnit.SECONDS)
-                }
-                if (downloadInfo != null && !downloadInfo.state.isFinished) {
+            val manager = WorkManager.getInstance(activity.applicationContext)
+            val info = manager.getWorkInfoById(UUID.fromString(workId)).get(3, TimeUnit.SECONDS)
+            if (info == null) {
+                JSONObject().put("state", "NOT_FOUND").toString()
+            } else {
+                // WorkInfo intentionally does not expose inputData. While the render
+                // request is BLOCKED, report the active model download by its tag.
+                val activeDownload = if (info.state == androidx.work.WorkInfo.State.BLOCKED) {
+                    manager.getWorkInfosByTag(ModelDownloadWorker.TAG).get(3, TimeUnit.SECONDS)
+                        .firstOrNull { !it.state.isFinished }
+                } else null
+
+                if (activeDownload != null) {
                     JSONObject()
                         .put("state", "RUNNING")
-                        .put("percent", downloadInfo.progress.getInt("percent", 0))
-                        .put("message", downloadInfo.progress.getString("message")
+                        .put("percent", activeDownload.progress.getInt("percent", 0))
+                        .put("message", activeDownload.progress.getString("message")
                             ?: "Aguardando Wi-Fi para baixar o modelo visual.")
-                        .toString()
-                } else if (downloadInfo != null && downloadInfo.state != androidx.work.WorkInfo.State.SUCCEEDED) {
-                    JSONObject()
-                        .put("state", "FAILED")
-                        .put("percent", 0)
-                        .put("error", downloadInfo.outputData.getString("error")
-                            ?: "Não foi possível instalar o modelo visual.")
                         .toString()
                 } else {
                     JSONObject()
                         .put("state", info.state.name)
-                        .put("percent", info.progress.getInt("percent", if (downloadInfo?.state == androidx.work.WorkInfo.State.SUCCEEDED) 100 else 0))
-                        .put("message", info.progress.getString("message")
-                            ?: if (downloadInfo?.state == androidx.work.WorkInfo.State.SUCCEEDED) "Modelo instalado; preparando geração das imagens." else "")
+                        .put("percent", info.progress.getInt("percent", 0))
+                        .put("message", info.progress.getString("message") ?: "")
                         .put("uri", info.outputData.getString("uri") ?: "")
                         .put("error", info.outputData.getString("error") ?: "")
                         .toString()
                 }
             }
         } catch (_: java.util.concurrent.TimeoutException) {
-            // A slow first WorkManager database query is not a render failure.
-            JSONObject().put("state", "RUNNING").put("message", "Aguardando atualização do progresso").toString()
+            JSONObject().put("state", "RUNNING")
+                .put("message", "Aguardando atualização do progresso").toString()
         } catch (e: Exception) {
-            JSONObject().put("state", "ERROR").put("error", e.message ?: "Não foi possível consultar o progresso").toString()
+            JSONObject().put("state", "ERROR")
+                .put("error", e.message ?: "Não foi possível consultar o progresso").toString()
         }
-    }
-}
+    }}
