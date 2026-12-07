@@ -5,6 +5,12 @@ import java.io.File
 
 /** Ponte JNI para o stable-diffusion.cpp. O contexto nativo mantém o modelo carregado entre cenas. */
 internal object ImageGenerationEngine {
+    @Volatile private var progressListener: ((String, Int, Int, String) -> Unit)? = null
+
+    @JvmStatic
+    fun onNativeProgress(stage: String?, completed: Int, total: Int, detail: String?) {
+        try { progressListener?.invoke(stage ?: "processing", completed, total, detail ?: "") } catch (_: Exception) { }
+    }
     init {
         System.loadLibrary("hvt_image_engine")
     }
@@ -22,11 +28,14 @@ internal object ImageGenerationEngine {
     @JvmStatic
     private external fun nativeRelease()
 
-    fun generateBitmap(modelFile: File, prompt: String, seed: Long, width: Int = 512, height: Int = 512): Bitmap {
+    fun generateBitmap(modelFile: File, prompt: String, seed: Long, width: Int = 512, height: Int = 512,
+        onProgress: ((String, Int, Int, String) -> Unit)? = null): Bitmap {
         require(modelFile.isFile && modelFile.length() > 1_000_000L) {
             "O arquivo do modelo visual não está instalado corretamente."
         }
-        val rgb = nativeGenerate(modelFile.absolutePath, prompt, width, height, 20, seed)
+        progressListener = onProgress
+        val rgb = try { nativeGenerate(modelFile.absolutePath, prompt, width, height, 20, seed) }
+            finally { progressListener = null }
         val expected = width * height * 3
         check(rgb.size == expected) { "O motor retornou uma imagem incompleta." }
         val argb = IntArray(width * height)
