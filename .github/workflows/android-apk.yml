@@ -132,7 +132,7 @@ jobs:
             echo 'AGP: 8.9.1'
             echo 'Kotlin Android: 2.1.10'
             echo 'compileSdk: 35'
-            echo 'minSdk: 26'
+            echo 'minSdk: 28'
             echo 'targetSdk: 35'
             echo 'Native application package: org.historiavideototal (DEX verified)'
             echo 'Web interface asset: assets/www/index.html (verified)'
