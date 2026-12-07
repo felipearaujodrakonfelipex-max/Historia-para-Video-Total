@@ -9,7 +9,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "org.historiavideototal"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 20
         versionName = "2.0-dev"
