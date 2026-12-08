@@ -232,6 +232,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val sceneSpan = maxOf(1, ((index + 1) * 24 / sceneCount) - (index * 24 / sceneCount))
                     setProgress(workDataOf(
                         "percent" to basePercent,
+                        "stage" to "inicializando o modelo de imagens",
                         "indeterminate" to true,
                         "message" to "Preparando o carregamento do modelo IA · cena ${index + 1}/${scenes.length()}"
                     ))
@@ -250,6 +251,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                                         // This is deliberately indeterminate: model creation has no byte counter.
                                         setProgressAsync(workDataOf(
                                             "percent" to basePercent,
+                                            "stage" to "carregando os pesos do modelo visual",
                                             "indeterminate" to true,
                                             "message" to "Carregando o modelo IA · cena ${index + 1}/${scenes.length()} · ${elapsedSeconds}s · aguardando atividade do motor"
                                         ))
@@ -297,6 +299,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                                             }
                                             setProgressAsync(workDataOf(
                                                 "percent" to percent,
+                                                "stage" to stageLabel,
                                                 "indeterminate" to indeterminate,
                                                 "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
                                             ))
