@@ -413,7 +413,10 @@ async function startNativeEpisode(){
         renderBusy=false;$('renderVideo').disabled=false;return;
       }
       if(['FAILED','CANCELLED','ERROR','NOT_FOUND'].includes(status.state)){
-        $('progressBar').classList.remove('indeterminate'); const detail=status.error||'O Android encerrou a renderização sem fornecer o motivo. Confira se o modelo de imagem e o Piper estão instalados e tente novamente; se falhar, envie esta mensagem e o horário da tentativa.'; $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
+        $('progressBar').classList.remove('indeterminate');
+        const lastStage=status.stage||status.message||'etapa não informada';
+        const detail=status.error||('O Android encerrou a tarefa sem registrar uma exceção. Última etapa: '+lastStage+'. Tentativas: '+(status.runAttemptCount??'não informado')+'. Isso pode indicar encerramento do processo pelo Android por falta de memória ou interrupção do sistema. O código agora registra a etapa e preserva o diagnóstico para a próxima tentativa.');
+        $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
       }
       window.setTimeout(poll,1200);
     };
