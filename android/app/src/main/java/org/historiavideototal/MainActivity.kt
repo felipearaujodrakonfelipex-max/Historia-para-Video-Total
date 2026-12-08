@@ -309,6 +309,8 @@ class NativeVideoBridge(private val activity: Activity) {
                         .put("percent", info.progress.getInt("percent", 0))
                         .put("indeterminate", info.progress.getBoolean("indeterminate", false))
                         .put("message", info.progress.getString("message") ?: "")
+                        .put("stage", info.progress.getString("stage") ?: "")
+                        .put("runAttemptCount", info.runAttemptCount)
                         .put("uri", info.outputData.getString("uri") ?: "")
                         .put("error", info.outputData.getString("error") ?: "")
                         .toString()
