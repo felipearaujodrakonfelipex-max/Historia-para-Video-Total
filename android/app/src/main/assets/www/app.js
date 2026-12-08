@@ -409,7 +409,7 @@ async function startNativeEpisode(){
         renderBusy=false;$('renderVideo').disabled=false;return;
       }
       if(['FAILED','CANCELLED','ERROR','NOT_FOUND'].includes(status.state)){
-        $('progressText').textContent='Falha: '+(status.error||status.state);renderBusy=false;$('renderVideo').disabled=false;return;
+        const detail=status.error||'O Android encerrou a renderização sem fornecer o motivo. Confira se o modelo de imagem e o Piper estão instalados e tente novamente; se falhar, envie esta mensagem e o horário da tentativa.'; $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
       }
       window.setTimeout(poll,1200);
     };
