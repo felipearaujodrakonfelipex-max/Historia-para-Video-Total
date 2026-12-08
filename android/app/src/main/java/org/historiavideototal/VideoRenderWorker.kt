@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancelAndJoin
 import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Native local renderer: draws every story scene into an AVC/H.264 MP4 using
@@ -216,18 +217,31 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val sceneCount = scenes.length().coerceAtLeast(1)
                     val basePercent = 3 + (index * 24 / sceneCount)
                     val sceneSpan = maxOf(1, ((index + 1) * 24 / sceneCount) - (index * 24 / sceneCount))
-                    setProgress(workDataOf("percent" to basePercent,
-                        "message" to "Carregando o modelo IA para a cena ${index + 1}/${scenes.length()}"))
+                    setProgress(workDataOf(
+                        "percent" to basePercent,
+                        "indeterminate" to true,
+                        "message" to "Preparando o carregamento do modelo IA · cena ${index + 1}/${scenes.length()}"
+                    ))
                     val bitmap = coroutineScope {
                         val loadStartedAt = SystemClock.elapsedRealtime()
+                        val lastNativeUpdate = AtomicLong(loadStartedAt)
+                        val progressLock = Any()
                         val heartbeat = launch(Dispatchers.IO) {
                             while (isActive) {
                                 delay(10_000)
-                                val elapsedSeconds = ((SystemClock.elapsedRealtime() - loadStartedAt) / 1000L)
-                                setProgress(workDataOf(
-                                    "percent" to basePercent,
-                                    "message" to "Carregando modelo IA · cena ${index + 1}/${scenes.length()} · ${elapsedSeconds}s nesta etapa"
-                                ))
+                                synchronized(progressLock) {
+                                    val now = SystemClock.elapsedRealtime()
+                                    val elapsedSinceNative = now - lastNativeUpdate.get()
+                                    if (elapsedSinceNative >= 10_000L) {
+                                        val elapsedSeconds = ((now - loadStartedAt) / 1000L)
+                                        // This is deliberately indeterminate: model creation has no byte counter.
+                                        setProgressAsync(workDataOf(
+                                            "percent" to basePercent,
+                                            "indeterminate" to true,
+                                            "message" to "Carregando o modelo IA · cena ${index + 1}/${scenes.length()} · ${elapsedSeconds}s · aguardando atividade do motor"
+                                        ))
+                                    }
+                                }
                             }
                         }
                         try {
@@ -235,40 +249,45 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                                 ImageGenerationEngine.generateBitmap(
                                     modelFile, prompt, 42000L + index.toLong(),
                                     onProgress = { stage, completed, total, detail, bytesProcessed, elapsedSeconds ->
-                                        val stageName = stage.lowercase()
-                                        val fraction = if (stageName == "loading") {
-                                            if (modelFile.length() > 0L && bytesProcessed > 0L)
-                                                (bytesProcessed.toDouble() / modelFile.length().toDouble()).coerceIn(0.0, 1.0)
-                                            else 0.0
-                                        } else if (total > 0) {
-                                            (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
-                                        } else 0.0
-                                        val stageProgress = when (stageName) {
-                                            "loading" -> 0.55 * fraction
-                                            "conditioning" -> 0.60
-                                            "sampling" -> 0.60 + 0.30 * fraction
-                                            "vae_decode" -> 0.93
-                                            "encoding" -> 0.98
-                                            else -> 0.0
-                                        }
-                                        val percent = (basePercent + (sceneSpan * stageProgress).toInt())
-                                            .coerceIn(basePercent, basePercent + sceneSpan)
-                                        val stageLabel = when (stageName) {
-                                            "loading" -> if (bytesProcessed > 0L) {
-                                                "Carregando pesos · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
-                                            } else {
-                                                "Carregando pesos do modelo · ${detail.take(110)} · ${elapsedSeconds.toInt()}s"
+                                        synchronized(progressLock) {
+                                            lastNativeUpdate.set(SystemClock.elapsedRealtime())
+                                            val stageName = stage.lowercase()
+                                            val fraction = if (stageName == "loading") {
+                                                if (modelFile.length() > 0L && bytesProcessed > 0L)
+                                                    (bytesProcessed.toDouble() / modelFile.length().toDouble()).coerceIn(0.0, 1.0)
+                                                else 0.0
+                                            } else if (total > 0) {
+                                                (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+                                            } else 0.0
+                                            val stageProgress = when (stageName) {
+                                                "loading" -> 0.55 * fraction
+                                                "conditioning" -> 0.60
+                                                "sampling" -> 0.60 + 0.30 * fraction
+                                                "vae_decode" -> 0.93
+                                                "encoding" -> 0.98
+                                                else -> 0.0
                                             }
-                                            "conditioning" -> "Preparando descrição da cena"
-                                            "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
-                                            "vae_decode" -> "Finalizando imagem"
-                                            "encoding" -> "Codificando imagem"
-                                            else -> detail.ifBlank { "Processando imagem com IA" }
+                                            val percent = (basePercent + (sceneSpan * stageProgress).toInt())
+                                                .coerceIn(basePercent, basePercent + sceneSpan)
+                                            val indeterminate = stageName == "loading" && bytesProcessed <= 0L
+                                            val stageLabel = when (stageName) {
+                                                "loading" -> if (bytesProcessed > 0L) {
+                                                    "Carregando pesos · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
+                                                } else {
+                                                    "Carregando pesos do modelo · ${detail.take(110)} · ${elapsedSeconds.toInt()}s"
+                                                }
+                                                "conditioning" -> "Preparando descrição da cena"
+                                                "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
+                                                "vae_decode" -> "Finalizando imagem"
+                                                "encoding" -> "Codificando imagem"
+                                                else -> detail.ifBlank { "Processando imagem com IA" }
+                                            }
+                                            setProgressAsync(workDataOf(
+                                                "percent" to percent,
+                                                "indeterminate" to indeterminate,
+                                                "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
+                                            ))
                                         }
-                                        setProgressAsync(workDataOf(
-                                            "percent" to percent,
-                                            "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
-                                        ))
                                     }
                                 )
                             }
