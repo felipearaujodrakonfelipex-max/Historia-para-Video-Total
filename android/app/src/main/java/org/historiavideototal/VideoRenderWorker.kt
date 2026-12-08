@@ -77,7 +77,9 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             return@withContext Result.failure(workDataOf("error" to (e.message ?: "Não foi possível ler o roteiro.")))
         } ?: run {
             inputFile?.delete()
-            return@withContext Result.failure()
+            return@withContext Result.failure(
+                workDataOf("error" to "O motor Android não recebeu o arquivo do roteiro. Volte ao editor e tente renderizar novamente.")
+            )
         }
         val payload = try { JSONObject(raw) } catch (_: Exception) {
             inputFile?.delete()
@@ -90,8 +92,22 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
         val title = payload.optString("title", "historia-para-video").ifBlank { "historia-para-video" }
         val seconds = payload.optInt("secondsPerScene", 8).coerceIn(2, 30)
-        val timings = EpisodeTimeline.build(scenes, seconds)
-        val episodeDurationMs = EpisodeTimeline.totalDuration(timings)
+        val timings = try {
+            EpisodeTimeline.build(scenes, seconds)
+        } catch (e: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(
+                workDataOf("error" to ("Não foi possível preparar a duração das cenas: " + (e.message ?: e.javaClass.simpleName)))
+            )
+        }
+        val episodeDurationMs = try {
+            EpisodeTimeline.totalDuration(timings)
+        } catch (e: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(
+                workDataOf("error" to ("Não foi possível calcular a duração do episódio: " + (e.message ?: e.javaClass.simpleName)))
+            )
+        }
         val quality = payload.optInt("height", 480)
         val height = if (quality >= 720) 720 else 480
         val width = if (height == 720) 1280 else 854
