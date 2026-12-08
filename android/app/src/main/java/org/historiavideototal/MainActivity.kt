@@ -307,6 +307,7 @@ class NativeVideoBridge(private val activity: Activity) {
                     JSONObject()
                         .put("state", info.state.name)
                         .put("percent", info.progress.getInt("percent", 0))
+                        .put("indeterminate", info.progress.getBoolean("indeterminate", false))
                         .put("message", info.progress.getString("message") ?: "")
                         .put("uri", info.outputData.getString("uri") ?: "")
                         .put("error", info.outputData.getString("error") ?: "")
