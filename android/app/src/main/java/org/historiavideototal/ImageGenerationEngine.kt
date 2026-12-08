@@ -13,7 +13,7 @@ internal object ImageGenerationEngine {
         val extra = if (bytesProcessed > 0L) " · " + (bytesProcessed / (1024.0 * 1024.0)).toInt() + " MB lidos" else ""
         val timed = if (elapsedSeconds > 0f) " · " + elapsedSeconds.toInt() + "s" else ""
         val message = (detail ?: "") + extra + timed
-        try { progressListener?.invoke(stage ?: "processing", completed, total, detail ?: "", bytesProcessed, elapsedSeconds) } catch (_: Exception) { }
+        try { progressListener?.invoke(stage ?: "processing", completed, total, message.ifBlank { detail ?: "" }, bytesProcessed, elapsedSeconds) } catch (_: Exception) { }
     }
     init {
         System.loadLibrary("hvt_image_engine")
