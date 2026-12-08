@@ -35,7 +35,7 @@ check('Callback JNI anexa threads nativas com segurança', 'callback_env(bridge-
 check('Logs DEBUG do carregamento chegam ao Android', 'level < SD_LOG_DEBUG' in native and 'sd_set_log_callback(native_log' in native, 'native model initialization logs are forwarded instead of silently filtering DEBUG')
 check('Progresso nativo não é sobrescrito pelo heartbeat', 'lastNativeUpdate' in worker and 'synchronized(progressLock)' in worker, 'fallback heartbeat yields to recent native callbacks')
 check('Carregamento sem contador não inventa percentual', '"indeterminate" to true' in worker and 'getBoolean("indeterminate", false)' in main and "status.indeterminate===true" in app, 'unknown model-load progress is displayed as indeterminate')
-check('Motor serializa uso do contexto global', '@Synchronized\\n    fun generateBitmap' in engine and '@Synchronized\\n    fun release' in engine, 'one shared native model context cannot have competing Kotlin listeners')
+check('Motor serializa uso do contexto global', '@Synchronized\n    fun generateBitmap' in engine and '@Synchronized\n    fun release' in engine, 'one shared native model context cannot have competing Kotlin listeners')
 check('H.264 e MediaMuxer no worker', 'MIMETYPE_VIDEO_AVC' in worker and 'MediaMuxer' in worker, 'native video encoding')
 check('Piper local e AAC no pipeline', 'PiperEngine' in audio and 'synthesizeToFile' in audio and 'MIME_AAC' in audio and 'MediaCodec' in audio, 'Piper neural TTS + AAC encoder')
 check('Voz Piper local sem rede', 'AUDIO_MODEL_ID' in audio and 'pt_BR-miro-high.onnx' in audio and 'Piper Miro High' in main and 'getVoices()' in main, 'only the installed local pt-BR Piper model is offered; no Android network TTS dependency')
