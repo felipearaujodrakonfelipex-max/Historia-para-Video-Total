@@ -254,7 +254,11 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                                         val percent = (basePercent + (sceneSpan * stageProgress).toInt())
                                             .coerceIn(basePercent, basePercent + sceneSpan)
                                         val stageLabel = when (stageName) {
-                                            "loading" -> "Carregando modelo · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
+                                            "loading" -> if (bytesProcessed > 0L) {
+                                                "Carregando pesos · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
+                                            } else {
+                                                "Carregando pesos do modelo · ${detail.take(110)} · ${elapsedSeconds.toInt()}s"
+                                            }
                                             "conditioning" -> "Preparando descrição da cena"
                                             "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
                                             "vae_decode" -> "Finalizando imagem"
