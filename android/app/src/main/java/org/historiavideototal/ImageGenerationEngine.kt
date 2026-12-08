@@ -5,7 +5,7 @@ import java.io.File
 
 /** Ponte JNI para o stable-diffusion.cpp. O contexto nativo mantém o modelo carregado entre cenas. */
 internal object ImageGenerationEngine {
-    @Volatile private var progressListener: ((String, Int, Int, String) -> Unit)? = null
+    @Volatile private var progressListener: ((String, Int, Int, String, Long, Float) -> Unit)? = null
 
     @JvmStatic
     fun onNativeProgress(stage: String?, completed: Int, total: Int, detail: String?,
@@ -13,7 +13,7 @@ internal object ImageGenerationEngine {
         val extra = if (bytesProcessed > 0L) " · " + (bytesProcessed / (1024.0 * 1024.0)).toInt() + " MB lidos" else ""
         val timed = if (elapsedSeconds > 0f) " · " + elapsedSeconds.toInt() + "s" else ""
         val message = (detail ?: "") + extra + timed
-        try { progressListener?.invoke(stage ?: "processing", completed, total, message) } catch (_: Exception) { }
+        try { progressListener?.invoke(stage ?: "processing", completed, total, detail ?: "", bytesProcessed, elapsedSeconds) } catch (_: Exception) { }
     }
     init {
         System.loadLibrary("hvt_image_engine")
@@ -33,12 +33,12 @@ internal object ImageGenerationEngine {
     private external fun nativeRelease()
 
     fun generateBitmap(modelFile: File, prompt: String, seed: Long, width: Int = 512, height: Int = 512,
-        onProgress: ((String, Int, Int, String) -> Unit)? = null): Bitmap {
+        onProgress: ((String, Int, Int, String, Long, Float) -> Unit)? = null): Bitmap {
         require(modelFile.isFile && modelFile.length() > 1_000_000L) {
             "O arquivo do modelo visual não está instalado corretamente."
         }
         progressListener = onProgress
-        val rgb = try { nativeGenerate(modelFile.absolutePath, prompt, width, height, 20, seed) }
+        val rgb = try { nativeGenerate(modelFile.absolutePath, prompt, width, height, 12, seed) }
             finally { progressListener = null }
         val expected = width * height * 3
         check(rgb.size == expected) { "O motor retornou uma imagem incompleta." }
