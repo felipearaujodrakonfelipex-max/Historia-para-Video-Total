@@ -16,28 +16,41 @@ std::string g_model_path;
 JavaVM* g_vm = nullptr;
 
 struct ProgressBridge {
-    JNIEnv* env;
-    jclass engine_class;
-    jmethodID method;
     JavaVM* vm;
+    jclass engine_class; // Global reference: callbacks may arrive on native worker threads.
+    jmethodID method;
     std::chrono::steady_clock::time_point started;
 };
 
-void native_log(enum sd_log_level_t level, const char* text, void* userdata) {
-    if (!userdata || !text || level < SD_LOG_VERBOSE) return;
-    auto* bridge = static_cast<ProgressBridge*>(userdata);
-    if (!bridge->vm || !bridge->engine_class || !bridge->method) return;
+struct GlobalClassRef {
+    JNIEnv* env;
+    jclass value;
+    ~GlobalClassRef() { if (value) env->DeleteGlobalRef(value); }
+};
 
+JNIEnv* callback_env(JavaVM* vm, bool& attached) {
+    attached = false;
+    if (!vm) return nullptr;
     JNIEnv* env = nullptr;
-    bool attached = false;
-    const jint state = bridge->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    const jint state = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
     if (state == JNI_EDETACHED) {
-        if (bridge->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
         attached = true;
     } else if (state != JNI_OK) {
-        return;
+        return nullptr;
     }
+    return env;
+}
 
+void native_log(enum sd_log_level_t level, const char* text, void* userdata) {
+    // Include DEBUG as well: model initialization messages are often emitted at this level.
+    if (!userdata || !text || level < SD_LOG_DEBUG) return;
+    auto* bridge = static_cast<ProgressBridge*>(userdata);
+    if (!bridge->engine_class || !bridge->method) return;
+
+    bool attached = false;
+    JNIEnv* env = callback_env(bridge->vm, attached);
+    if (!env) return;
     jstring stage = env->NewStringUTF("loading");
     jstring detail = env->NewStringUTF(text);
     const auto elapsed = std::chrono::duration<float>(
@@ -55,9 +68,15 @@ void native_log(enum sd_log_level_t level, const char* text, void* userdata) {
 void native_progress(const sd_generation_progress_t* progress, void* userdata) {
     if (!progress || !userdata) return;
     auto* bridge = static_cast<ProgressBridge*>(userdata);
-    if (!bridge->env || !bridge->method) return;
-    jstring stage = bridge->env->NewStringUTF(progress->stage ? progress->stage : "processing");
-    jstring detail = bridge->env->NewStringUTF(progress->detail ? progress->detail : "");
+    if (!bridge->engine_class || !bridge->method) return;
+
+    // Never reuse the JNIEnv from nativeGenerate: stable-diffusion.cpp may invoke
+    // callbacks on a different native thread.
+    bool attached = false;
+    JNIEnv* env = callback_env(bridge->vm, attached);
+    if (!env) return;
+    jstring stage = env->NewStringUTF(progress->stage ? progress->stage : "processing");
+    jstring detail = env->NewStringUTF(progress->detail ? progress->detail : "");
     jlong bytes_processed = 0;
     jfloat elapsed_seconds = 0.0f;
     if (progress->stage && std::string(progress->stage) == "loading" && progress->stage_data) {
@@ -66,13 +85,14 @@ void native_progress(const sd_generation_progress_t* progress, void* userdata) {
         elapsed_seconds = static_cast<jfloat>(loading->elapsed_seconds);
     }
     if (stage && detail) {
-        bridge->env->CallStaticVoidMethod(bridge->engine_class, bridge->method,
+        env->CallStaticVoidMethod(bridge->engine_class, bridge->method,
             stage, static_cast<jint>(progress->completed), static_cast<jint>(progress->total),
             detail, bytes_processed, elapsed_seconds);
     }
-    if (stage) bridge->env->DeleteLocalRef(stage);
-    if (detail) bridge->env->DeleteLocalRef(detail);
-    if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
+    if (stage) env->DeleteLocalRef(stage);
+    if (detail) env->DeleteLocalRef(detail);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) bridge->vm->DetachCurrentThread();
 }
 
 void throw_java(JNIEnv* env, const std::string& message) {
@@ -142,23 +162,32 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     // Bridge the library log callback during context creation to keep the Android
     // worker informed instead of leaving its status frozen at the initial 3%.
     jclass local_engine_class = env->FindClass("org/historiavideototal/ImageGenerationEngine");
-    jclass global_engine_class = local_engine_class
-        ? static_cast<jclass>(env->NewGlobalRef(local_engine_class)) : nullptr;
-    if (local_engine_class) env->DeleteLocalRef(local_engine_class);
-    jmethodID log_method = global_engine_class
-        ? env->GetStaticMethodID(global_engine_class, "onNativeProgress",
-            "(Ljava/lang/String;IILjava/lang/String;JF)V") : nullptr;
-    ProgressBridge load_bridge{env, global_engine_class, log_method, g_vm,
-        std::chrono::steady_clock::now()};
-    if (global_engine_class && log_method && g_vm) {
-        sd_set_log_callback(native_log, &load_bridge, false);
+    if (!local_engine_class || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        throw_java(env, "Não foi possível localizar a ponte Kotlin do motor de imagens.");
+        return nullptr;
     }
+    jclass global_engine_class = static_cast<jclass>(env->NewGlobalRef(local_engine_class));
+    env->DeleteLocalRef(local_engine_class);
+    if (!global_engine_class) {
+        throw_java(env, "Não foi possível preparar a comunicação JNI do motor de imagens.");
+        return nullptr;
+    }
+    GlobalClassRef engine_ref{env, global_engine_class};
+    jmethodID progress_method = env->GetStaticMethodID(global_engine_class, "onNativeProgress",
+        "(Ljava/lang/String;IILjava/lang/String;JF)V");
+    if (!progress_method || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        throw_java(env, "A função de progresso JNI não foi encontrada no motor Kotlin.");
+        return nullptr;
+    }
+    ProgressBridge load_bridge{g_vm, global_engine_class, progress_method,
+        std::chrono::steady_clock::now()};
+    if (g_vm) sd_set_log_callback(native_log, &load_bridge, false);
 
     const bool context_ready = ensure_context(model_path, error);
-    // Clearing the global callback waits for any in-flight callback before the
-    // stack-backed bridge and global class reference are released.
-    sd_set_log_callback(nullptr, nullptr, false);
-    if (global_engine_class) env->DeleteGlobalRef(global_engine_class);
+    // The API drains in-flight callbacks before returning from this clear operation.
+    if (g_vm) sd_set_log_callback(nullptr, nullptr, false);
     if (!context_ready) {
         throw_java(env, error);
         return nullptr;
@@ -178,11 +207,7 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "sample.steps", steps);
     if (status == SD_STATUS_OK) status = sd_opt_set_string(image_options, "sample.method", "euler");
 
-    ProgressBridge bridge{env, env->FindClass("org/historiavideototal/ImageGenerationEngine"), nullptr, g_vm, std::chrono::steady_clock::now()};
-    if (bridge.engine_class) {
-        bridge.method = env->GetStaticMethodID(bridge.engine_class, "onNativeProgress",
-            "(Ljava/lang/String;IILjava/lang/String;JF)V");
-    }
+    ProgressBridge bridge{g_vm, global_engine_class, progress_method, std::chrono::steady_clock::now()};
     sd_progress_options_t progress_options{};
     progress_options.console_progress = false;
     progress_options.preview.mode = "none";
@@ -191,7 +216,6 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     }
     if (status == SD_STATUS_OK) status = sd_generate_image(g_context, image_options, &result);
     sd_ctx_set_progress_callback(g_context, nullptr, nullptr, nullptr);
-    if (bridge.engine_class) env->DeleteLocalRef(bridge.engine_class);
     sd_opt_free(image_options);
 
     if (status != SD_STATUS_OK || !result || sd_result_get_image_count(result) < 1) {
