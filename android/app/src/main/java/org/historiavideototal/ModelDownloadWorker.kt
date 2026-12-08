@@ -96,74 +96,143 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
     private suspend fun downloadFile(spec: ModelSpec, fileSpec: ModelFileSpec, fileIndex: Int, directory: File) {
         val target = File(directory, fileSpec.fileName)
         val partial = File(directory, fileSpec.fileName + ".part")
-        var connection: HttpURLConnection? = null
-        try {
-            setForeground(createForegroundInfo("Conectando: " + spec.label))
-            val existing = if (partial.isFile) partial.length() else 0L
-            connection = (URL(fileSpec.url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 30000
-                readTimeout = 60000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Historia-para-Video-Total/2.0")
-                if (existing > 0L) setRequestProperty("Range", "bytes=" + existing + "-")
-            }
-            val code = connection.responseCode
-            require(code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL) {
-                "O servidor recusou o download (HTTP " + code + ")."
-            }
-            val finalHost = connection.url.host.lowercase()
-            require(finalHost == "huggingface.co" || finalHost.endsWith(".huggingface.co") ||
-                finalHost == "xethub.hf.co" || finalHost.endsWith(".xethub.hf.co") ||
-                finalHost == "cdn.hf.co" || finalHost.endsWith(".cdn.hf.co")) {
-                "O redirecionamento do download levou a um domínio não permitido."
-            }
-            val append = existing > 0L && code == HttpURLConnection.HTTP_PARTIAL
-            if (existing > 0L && !append) partial.delete()
-            val startBytes = if (append) existing else 0L
-            val responseLength = connection.contentLengthLong
-            val totalBytes = if (responseLength > 0L) startBytes + responseLength else -1L
-            val available = StatFs(applicationContext.filesDir.absolutePath).availableBytes
-            val required = if (totalBytes > 0L) totalBytes - startBytes + MIN_RESERVE_BYTES else 700L * 1024L * 1024L
-            require(available >= required) {
-                "Espaço insuficiente para " + fileSpec.fileName + ". Libere espaço antes de continuar."
-            }
-            connection.inputStream.use { input ->
-                FileOutputStream(partial, append).use { output ->
-                    val buffer = ByteArray(256 * 1024)
-                    var downloaded = startBytes
-                    var lastProgress = 0L
-                    while (true) {
-                        if (isStopped) throw InterruptedException("Download interrompido.")
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        downloaded += count
-                        if (downloaded - lastProgress >= 1024L * 1024L) {
-                            lastProgress = downloaded
-                            val filePercent = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
-                            val overall = ((fileIndex * 100 + filePercent) / spec.files.size).coerceIn(0, 99)
-                            val message = "Baixando " + spec.label + " · arquivo " + (fileIndex + 1) + "/" + spec.files.size +
-                                " · " + formatBytes(downloaded)
-                            setProgress(workDataOf("percent" to overall, "message" to message))
-                            setForeground(createForegroundInfo(message))
+        var retryWithoutResume = false
+
+        while (true) {
+            var connection: HttpURLConnection? = null
+            try {
+                setForeground(createForegroundInfo("Conectando: " + spec.label))
+                val existing = if (partial.isFile) partial.length() else 0L
+                connection = (URL(fileSpec.url).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 30000
+                    readTimeout = 60000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Historia-para-Video-Total/2.0")
+                    // Evita que compressão HTTP altere a contagem dos bytes de um arquivo binário.
+                    setRequestProperty("Accept-Encoding", "identity")
+                    if (existing > 0L) setRequestProperty("Range", "bytes=" + existing + "-")
+                }
+
+                val code = connection.responseCode
+                if (code == 416 && existing > 0L && !retryWithoutResume) {
+                    partial.delete()
+                    retryWithoutResume = true
+                    continue
+                }
+                require(code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL) {
+                    "O servidor recusou o download (HTTP " + code + ")."
+                }
+
+                val finalHost = connection.url.host.lowercase()
+                require(finalHost == "huggingface.co" || finalHost.endsWith(".huggingface.co") ||
+                    finalHost == "xethub.hf.co" || finalHost.endsWith(".xethub.hf.co") ||
+                    finalHost == "hf.co" || finalHost.endsWith(".hf.co")) {
+                    "O redirecionamento do download levou a um domínio não permitido."
+                }
+
+                var append = false
+                var expectedTotalBytes: Long? = null
+                var expectedResponseBytes: Long? = null
+
+                if (code == HttpURLConnection.HTTP_PARTIAL) {
+                    val contentRange = connection.getHeaderField("Content-Range")
+                    val match = contentRange?.let {
+                        Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE).matchEntire(it.trim())
+                    }
+                    val rangeStart = match?.groupValues?.get(1)?.toLongOrNull()
+                    val rangeEnd = match?.groupValues?.get(2)?.toLongOrNull()
+                    val rangeTotalText = match?.groupValues?.get(3)
+                    val validRange = rangeStart != null && rangeEnd != null &&
+                        rangeEnd >= rangeStart && rangeStart == existing
+
+                    if (!validRange) {
+                        if (!retryWithoutResume) {
+                            partial.delete()
+                            retryWithoutResume = true
+                            continue
+                        }
+                        throw IllegalStateException("O servidor enviou uma faixa de download inválida.")
+                    }
+
+                    append = true
+                    expectedResponseBytes = rangeEnd!! - rangeStart!! + 1L
+                    expectedTotalBytes = rangeTotalText?.takeIf { it != "*" }?.toLongOrNull()
+                    if (expectedTotalBytes != null) {
+                        require(expectedTotalBytes!! > rangeEnd!!) {
+                            "O servidor informou um intervalo de bytes inconsistente."
                         }
                     }
-                    output.fd.sync()
                 }
+
+                // HTTP 200 significa resposta completa: nunca anexar ao arquivo parcial antigo.
+                if (code == HttpURLConnection.HTTP_OK) {
+                    append = false
+                    expectedTotalBytes = null
+                }
+
+                val startBytes = if (append) existing else 0L
+                val remainingMinimum = (fileSpec.minimumBytes - startBytes).coerceAtLeast(0L)
+                val available = StatFs(applicationContext.filesDir.absolutePath).availableBytes
+                val required = remainingMinimum + MIN_RESERVE_BYTES
+                require(available >= required) {
+                    "Espaço insuficiente para " + fileSpec.fileName + ". Libere espaço antes de continuar."
+                }
+
+                var responseBytes = 0L
+                connection.inputStream.use { input ->
+                    FileOutputStream(partial, append).use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        var downloaded = startBytes
+                        var lastProgress = 0L
+                        while (true) {
+                            if (isStopped) throw InterruptedException("Download interrompido.")
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            responseBytes += count
+                            downloaded += count
+                            if (downloaded - lastProgress >= 1024L * 1024L) {
+                                lastProgress = downloaded
+                                val percent = expectedTotalBytes?.let {
+                                    ((downloaded * 100L) / it).toInt().coerceIn(0, 99)
+                                } ?: 0
+                                val overall = ((fileIndex * 100 + percent) / spec.files.size).coerceIn(0, 99)
+                                val message = "Baixando " + spec.label + " · arquivo " + (fileIndex + 1) + "/" + spec.files.size +
+                                    " · " + formatBytes(downloaded)
+                                setProgress(workDataOf("percent" to overall, "message" to message))
+                                setForeground(createForegroundInfo(message))
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                }
+
+                // Para respostas 206, o Content-Range é a referência do intervalo;
+                // Content-Length não é usado como tamanho final do arquivo.
+                if (expectedResponseBytes != null && responseBytes != expectedResponseBytes) {
+                    throw IllegalStateException("O servidor encerrou um trecho do download antes de completar. Tente novamente.")
+                }
+                if (expectedTotalBytes != null && partial.length() != expectedTotalBytes) {
+                    throw IllegalStateException("Download incompleto: o intervalo recebido não corresponde ao tamanho total informado pelo servidor.")
+                }
+                require(partial.length() >= fileSpec.minimumBytes) {
+                    "O arquivo recebido está vazio ou incompleto."
+                }
+                if (fileSpec.sha256 != null && !sha256(partial).equals(fileSpec.sha256, true)) {
+                    partial.delete()
+                    throw IllegalStateException("A verificação SHA-256 falhou para " + fileSpec.fileName + ". O arquivo foi rejeitado.")
+                }
+                if (target.exists() && !target.delete()) {
+                    throw IllegalStateException("Não foi possível substituir o arquivo antigo.")
+                }
+                if (!partial.renameTo(target)) {
+                    throw IllegalStateException("Não foi possível finalizar a instalação do arquivo.")
+                }
+                return
+            } finally {
+                connection?.disconnect()
             }
-            if (totalBytes > 0L && partial.length() != totalBytes) {
-                throw IllegalStateException("Download incompleto: tamanho recebido diferente do esperado.")
-            }
-            require(partial.length() >= fileSpec.minimumBytes) { "O arquivo recebido está vazio ou incompleto." }
-            if (fileSpec.sha256 != null && !sha256(partial).equals(fileSpec.sha256, true)) {
-                partial.delete()
-                throw IllegalStateException("A verificação SHA-256 falhou para " + fileSpec.fileName + ". O arquivo foi rejeitado.")
-            }
-            if (target.exists() && !target.delete()) throw IllegalStateException("Não foi possível substituir o arquivo antigo.")
-            if (!partial.renameTo(target)) throw IllegalStateException("Não foi possível finalizar a instalação do arquivo.")
-        } finally {
-            connection?.disconnect()
         }
     }
 
