@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: leejet/stable-diffusion.cpp
-          ref: master
+          ref: 682da3a5331d58b9b2a42e5374cfef77227441b7
           path: stable-diffusion.cpp
           submodules: recursive
 
