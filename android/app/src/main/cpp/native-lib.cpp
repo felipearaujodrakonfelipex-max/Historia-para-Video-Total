@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -12,12 +13,44 @@ namespace {
 std::mutex g_mutex;
 sd_ctx_t* g_context = nullptr;
 std::string g_model_path;
+JavaVM* g_vm = nullptr;
 
 struct ProgressBridge {
     JNIEnv* env;
     jclass engine_class;
     jmethodID method;
+    JavaVM* vm;
+    std::chrono::steady_clock::time_point started;
 };
+
+void native_log(enum sd_log_level_t level, const char* text, void* userdata) {
+    if (!userdata || !text || level < SD_LOG_VERBOSE) return;
+    auto* bridge = static_cast<ProgressBridge*>(userdata);
+    if (!bridge->vm || !bridge->engine_class || !bridge->method) return;
+
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint state = bridge->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (state == JNI_EDETACHED) {
+        if (bridge->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    } else if (state != JNI_OK) {
+        return;
+    }
+
+    jstring stage = env->NewStringUTF("loading");
+    jstring detail = env->NewStringUTF(text);
+    const auto elapsed = std::chrono::duration<float>(
+        std::chrono::steady_clock::now() - bridge->started).count();
+    if (stage && detail) {
+        env->CallStaticVoidMethod(bridge->engine_class, bridge->method,
+            stage, 0, 0, detail, static_cast<jlong>(0), static_cast<jfloat>(elapsed));
+    }
+    if (stage) env->DeleteLocalRef(stage);
+    if (detail) env->DeleteLocalRef(detail);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) bridge->vm->DetachCurrentThread();
+}
 
 void native_progress(const sd_generation_progress_t* progress, void* userdata) {
     if (!progress || !userdata) return;
@@ -103,7 +136,30 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
 
     std::lock_guard<std::mutex> lock(g_mutex);
     std::string error;
-    if (!ensure_context(model_path, error)) {
+
+    // sd_ctx_create() loads the checkpoint before a context exists, so the
+    // per-context progress callback cannot observe this first and longest phase.
+    // Bridge the library log callback during context creation to keep the Android
+    // worker informed instead of leaving its status frozen at the initial 3%.
+    jclass local_engine_class = env->FindClass("org/historiavideototal/ImageGenerationEngine");
+    jclass global_engine_class = local_engine_class
+        ? static_cast<jclass>(env->NewGlobalRef(local_engine_class)) : nullptr;
+    if (local_engine_class) env->DeleteLocalRef(local_engine_class);
+    jmethodID log_method = global_engine_class
+        ? env->GetStaticMethodID(global_engine_class, "onNativeProgress",
+            "(Ljava/lang/String;IILjava/lang/String;JF)V") : nullptr;
+    ProgressBridge load_bridge{env, global_engine_class, log_method, g_vm,
+        std::chrono::steady_clock::now()};
+    if (global_engine_class && log_method && g_vm) {
+        sd_set_log_callback(native_log, &load_bridge, false);
+    }
+
+    const bool context_ready = ensure_context(model_path, error);
+    // Clearing the global callback waits for any in-flight callback before the
+    // stack-backed bridge and global class reference are released.
+    sd_set_log_callback(nullptr, nullptr, false);
+    if (global_engine_class) env->DeleteGlobalRef(global_engine_class);
+    if (!context_ready) {
         throw_java(env, error);
         return nullptr;
     }
@@ -167,6 +223,11 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     sd_result_free(result);
     if (!output) throw_java(env, "Não foi possível transferir a imagem gerada para o Android.");
     return output;
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    g_vm = vm;
+    return JNI_VERSION_1_6;
 }
 
 extern "C" JNIEXPORT void JNICALL
