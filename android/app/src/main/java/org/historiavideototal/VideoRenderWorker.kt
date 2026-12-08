@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancelAndJoin
 import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -121,10 +122,14 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val audioFile = File(workDir, "audio-aac.m4a")
         val outFile = File(workDir, "episode-final.mp4")
         val checkpointFile = File(workDir, "checkpoint.json")
+        var currentStage = "validando memória e arquivos do episódio"
         try {
             AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
+            currentStage = "preparando o modelo visual e gerando imagens das cenas"
+            setProgress(workDataOf("percent" to 3, "stage" to currentStage, "message" to "Preparando o motor de imagens"))
             setForeground(createForegroundInfo("Gerando imagens reais das cenas com IA"))
             val sceneImages = prepareSceneImages(scenes, chars, visualModelId, workDir)
+            currentStage = "renderizando vídeo H.264"
             if (!containsTrack(videoFile, "video/")) {
                 videoFile.delete()
                 renderVideo(scenes, timings, sceneImages, videoFile, width, height, captions)
@@ -132,7 +137,8 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 writeCheckpoint(checkpointFile, "video-complete")
             } else setProgress(workDataOf("percent" to 72, "message" to "Vídeo H.264 recuperado do checkpoint"))
 
-            setProgress(workDataOf("percent" to 72, "message" to "Gerando diálogos e narração com voz local"))
+            currentStage = "gerando voz local Piper e áudio AAC"
+            setProgress(workDataOf("percent" to 72, "stage" to currentStage, "message" to "Gerando diálogos e narração com voz local"))
             if (!containsTrack(audioFile, "audio/")) {
                 audioFile.delete()
                 val videoStartUs = firstTrackSampleTimeUs(videoFile, "video/")
@@ -141,25 +147,32 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 writeCheckpoint(checkpointFile, "audio-complete")
             } else setProgress(workDataOf("percent" to 88, "message" to "Áudio AAC recuperado do checkpoint"))
 
-            setProgress(workDataOf("percent" to 90, "message" to "Unindo faixas H.264 e AAC"))
+            currentStage = "unindo vídeo H.264 e áudio AAC"
+            setProgress(workDataOf("percent" to 90, "stage" to currentStage, "message" to "Unindo vídeo H.264 e áudio AAC"))
             if (!hasAudioAndVideo(outFile)) {
                 outFile.delete()
                 AudioPipeline(applicationContext).muxAudioVideo(videoFile, audioFile, outFile)
             }
             validateMp4(outFile)
             writeCheckpoint(checkpointFile, "mux-complete")
-            setProgress(workDataOf("percent" to 96, "message" to "Salvando na galeria"))
+            currentStage = "salvando o MP4 na galeria"
+            setProgress(workDataOf("percent" to 96, "stage" to currentStage, "message" to "Salvando na galeria"))
             val uri = publishToGallery(outFile, title)
             workDir.deleteRecursively()
             inputFile?.delete()
             setProgress(workDataOf("percent" to 100, "message" to "Concluído"))
             Result.success(workDataOf("uri" to uri.toString()))
         } catch (e: Exception) {
-            // This request is terminal (Result.failure), so remove its private work files.
-            // A process death without this catch is handled by WorkManager and can reuse checkpoints.
-            inputFile?.delete()
-            workDir.deleteRecursively()
-            Result.failure(workDataOf("error" to (e.message ?: e.javaClass.simpleName)))
+            // Keep diagnostic logs and completed scene images/checkpoints for investigation and recovery.
+            Log.e(TAG, "Falha durante ${currentStage} (workId=${id})", e)
+            setProgress(workDataOf(
+                "percent" to 0,
+                "stage" to currentStage,
+                "message" to "Falha durante ${currentStage}"
+            ))
+            Result.failure(workDataOf(
+                "error" to "Etapa: ${currentStage}. ${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+            ))
         }
     }
 
