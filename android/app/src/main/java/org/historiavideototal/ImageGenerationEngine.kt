@@ -32,6 +32,7 @@ internal object ImageGenerationEngine {
     @JvmStatic
     private external fun nativeRelease()
 
+    @Synchronized
     fun generateBitmap(modelFile: File, prompt: String, seed: Long, width: Int = 512, height: Int = 512,
         onProgress: ((String, Int, Int, String, Long, Float) -> Unit)? = null): Bitmap {
         require(modelFile.isFile && modelFile.length() > 1_000_000L) {
@@ -55,6 +56,7 @@ internal object ImageGenerationEngine {
         }
     }
 
+    @Synchronized
     fun release() {
         nativeRelease()
     }
