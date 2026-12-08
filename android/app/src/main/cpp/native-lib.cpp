@@ -225,7 +225,7 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     return output;
 }
 
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     g_vm = vm;
     return JNI_VERSION_1_6;
 }
