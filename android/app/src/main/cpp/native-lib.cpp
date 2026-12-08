@@ -178,7 +178,7 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     if (status == SD_STATUS_OK) status = sd_opt_set_int(image_options, "sample.steps", steps);
     if (status == SD_STATUS_OK) status = sd_opt_set_string(image_options, "sample.method", "euler");
 
-    ProgressBridge bridge{env, env->FindClass("org/historiavideototal/ImageGenerationEngine"), nullptr};
+    ProgressBridge bridge{env, env->FindClass("org/historiavideototal/ImageGenerationEngine"), nullptr, g_vm, std::chrono::steady_clock::now()};
     if (bridge.engine_class) {
         bridge.method = env->GetStaticMethodID(bridge.engine_class, "onNativeProgress",
             "(Ljava/lang/String;IILjava/lang/String;JF)V");
