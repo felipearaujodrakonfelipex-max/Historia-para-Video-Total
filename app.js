@@ -335,7 +335,7 @@ $('renderVideo').addEventListener('click',async()=>{
   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   recorder.onstop=()=>{
     if(renderFailed){stream.getTracks().forEach(track=>track.stop());return}
-    const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(($('episodeTitle').value.trim()||'meu-episodio').replace(/[^\w\-]+/g,'-'))+'.webm';a.textContent='Baixar vídeo WebM';$('exportResult').innerHTML='<strong>Vídeo renderizado!</strong><br>O arquivo foi criado localmente. Toque no link para salvar.';$('exportResult').appendChild(a);$('exportResult').hidden=false;$('progressText').textContent='Renderização concluída';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';stream.getTracks().forEach(t=>t.stop());renderBusy=false;$('renderVideo').disabled=false;
+    const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(($('episodeTitle').value.trim()||'meu-episodio').replace(/[^\w\-]+/g,'-'))+'.webm';a.textContent='Baixar vídeo WebM';$('exportResult').innerHTML='<strong>Vídeo renderizado!</strong><br>O arquivo foi criado localmente. Toque no link para salvar.';$('exportResult').appendChild(a);$('exportResult').hidden=false;$('progressText').textContent='Renderização concluída';$('progressPercent').textContent='100%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='100%';stream.getTracks().forEach(t=>t.stop());renderBusy=false;$('renderVideo').disabled=false;
   };
   recorder.onerror=()=>{
     renderFailed=true;
@@ -399,7 +399,11 @@ async function startNativeEpisode(){
     const poll=()=>{
       let status;
       try{status=JSON.parse(AndroidVideo.getStatus(workId))}catch(e){status={state:'ERROR',error:String(e)}}
-      const pct=Number(status.percent||0);$('progressPercent').textContent=pct+'%';$('progressBar').style.width=pct+'%';
+      const pct=Number(status.percent||0);
+      const indeterminate=status.indeterminate===true;
+      $('progressPercent').textContent=indeterminate?'…':pct+'%';
+      $('progressBar').classList.toggle('indeterminate',indeterminate);
+      $('progressBar').style.width=indeterminate?'36%':pct+'%';
       if(status.message)$('progressText').textContent=status.message;
       if(status.state==='SUCCEEDED'){
         $('progressText').textContent='MP4 salvo na galeria do Android';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';
@@ -409,7 +413,7 @@ async function startNativeEpisode(){
         renderBusy=false;$('renderVideo').disabled=false;return;
       }
       if(['FAILED','CANCELLED','ERROR','NOT_FOUND'].includes(status.state)){
-        const detail=status.error||'O Android encerrou a renderização sem fornecer o motivo. Confira se o modelo de imagem e o Piper estão instalados e tente novamente; se falhar, envie esta mensagem e o horário da tentativa.'; $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
+        $('progressBar').classList.remove('indeterminate'); const detail=status.error||'O Android encerrou a renderização sem fornecer o motivo. Confira se o modelo de imagem e o Piper estão instalados e tente novamente; se falhar, envie esta mensagem e o horário da tentativa.'; $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
       }
       window.setTimeout(poll,1200);
     };
