@@ -382,7 +382,7 @@ async function startNativeEpisode(){
   renderBusy=true;$('renderVideo').disabled=true;$('progressArea').hidden=false;$('exportResult').hidden=true;
   clearTimeout(saveTimer);
   await saveProject();
-  $('progressText').textContent='Enviando episódio ao motor Android…';$('progressPercent').textContent='0%';$('progressBar').style.width='0%';
+  $('progressText').textContent='Enviando episódio ao motor Android…';$('progressPercent').textContent='0%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='0%';
   try{
     const payload={title:$('episodeTitle').value.trim()||'Meu episódio',scenes,characters,
       secondsPerScene:Number($('sceneSeconds').value),height:Number($('videoQuality').value),
@@ -406,7 +406,7 @@ async function startNativeEpisode(){
       $('progressBar').style.width=indeterminate?'36%':pct+'%';
       if(status.message)$('progressText').textContent=status.message;
       if(status.state==='SUCCEEDED'){
-        $('progressText').textContent='MP4 salvo na galeria do Android';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';
+        $('progressText').textContent='MP4 salvo na galeria do Android';$('progressPercent').textContent='100%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='100%';
         $('exportResult').innerHTML='<strong>MP4 criado pelo motor nativo Android com vídeo e áudio local.</strong><br>O arquivo está na pasta Filmes/HistoriaParaVideoTotal.';
         const open=document.createElement('button');open.className='btn primary';open.textContent='Abrir vídeo';open.style.marginTop='10px';
         open.onclick=()=>AndroidVideo.openVideo(status.uri);$('exportResult').appendChild(open);$('exportResult').hidden=false;
@@ -419,7 +419,7 @@ async function startNativeEpisode(){
     };
     window.setTimeout(poll,700);
   }catch(e){
-    $('progressText').textContent='Erro no motor Android: '+e.message;renderBusy=false;$('renderVideo').disabled=false;
+    $('progressBar').classList.remove('indeterminate');$('progressText').textContent='Erro no motor Android: '+e.message;renderBusy=false;$('renderVideo').disabled=false;
   }
 }
 
