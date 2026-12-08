@@ -218,11 +218,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                             withContext(Dispatchers.IO) {
                                 ImageGenerationEngine.generateBitmap(
                                     modelFile, prompt, 42000L + index.toLong(),
-                                    onProgress = { stage, completed, total, detail ->
-                                        val fraction = if (total > 0) (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
-                                        val percent = (basePercent + (sceneSpan * fraction).toInt()).coerceIn(basePercent, basePercent + sceneSpan)
-                                        val stageLabel = when (stage.lowercase()) {
-                                            "loading" -> if (detail.isNotBlank()) "Carregando pesos do modelo · $detail" else "Carregando pesos do modelo"
+                                    onProgress = { stage, completed, total, detail, bytesProcessed, elapsedSeconds ->
+                                        val stageName = stage.lowercase()
+                                        val fraction = if (stageName == "loading") {
+                                            if (modelFile.length() > 0L && bytesProcessed > 0L)
+                                                (bytesProcessed.toDouble() / modelFile.length().toDouble()).coerceIn(0.0, 1.0)
+                                            else 0.0
+                                        } else if (total > 0) {
+                                            (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+                                        } else 0.0
+                                        val stageProgress = when (stageName) {
+                                            "loading" -> 0.55 * fraction
+                                            "conditioning" -> 0.60
+                                            "sampling" -> 0.60 + 0.30 * fraction
+                                            "vae_decode" -> 0.93
+                                            "encoding" -> 0.98
+                                            else -> 0.0
+                                        }
+                                        val percent = (basePercent + (sceneSpan * stageProgress).toInt())
+                                            .coerceIn(basePercent, basePercent + sceneSpan)
+                                        val stageLabel = when (stageName) {
+                                            "loading" -> "Carregando modelo · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
                                             "conditioning" -> "Preparando descrição da cena"
                                             "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
                                             "vae_decode" -> "Finalizando imagem"
