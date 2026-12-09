@@ -127,7 +127,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
             currentStage = "preparando o modelo visual e gerando imagens das cenas"
             setProgress(workDataOf("percent" to 3, "stage" to currentStage, "message" to "Preparando o motor de imagens"))
-            setForeground(createForegroundInfo("Gerando imagens reais das cenas com IA"))
+            setForegroundIfAllowed(createForegroundInfo("Gerando imagens reais das cenas com IA"))
             val sceneImages = prepareSceneImages(scenes, chars, visualModelId, workDir)
             currentStage = "renderizando vídeo H.264"
             if (!containsTrack(videoFile, "video/")) {
@@ -706,6 +706,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
+        }
+    }
+
+
+    // Android 12+ can reject WorkManager's foreground-service promotion when
+    // execution is resumed after the app leaves an allowed start state.
+    // Keep the user-initiated WorkManager job alive as ordinary work in that case.
+    private var foregroundPromotionBlocked = false
+
+    private suspend fun setForegroundIfAllowed(info: ForegroundInfo) {
+        if (foregroundPromotionBlocked) return
+        try {
+            setForeground(info)
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                e.javaClass.name == "android.app.ForegroundServiceStartNotAllowedException") {
+                foregroundPromotionBlocked = true
+                Log.w("HVT-Render", "Foreground promotion blocked by Android; continuing as regular WorkManager work", e)
+            } else {
+                throw e
+            }
         }
     }
 
