@@ -18,6 +18,7 @@ import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.util.Log
 
 /** Baixa os arquivos de cada modelo em sequência, com retomada e armazenamento privado. */
 class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -101,7 +102,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
         while (true) {
             var connection: HttpURLConnection? = null
             try {
-                setForeground(createForegroundInfo("Conectando: " + spec.label))
+                setForegroundIfAllowed(createForegroundInfo("Conectando: " + spec.label))
                 val existing = if (partial.isFile) partial.length() else 0L
                 connection = (URL(fileSpec.url).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
@@ -168,7 +169,8 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
                 // HTTP 200 significa resposta completa: nunca anexar ao arquivo parcial antigo.
                 if (code == HttpURLConnection.HTTP_OK) {
                     append = false
-                    expectedTotalBytes = null
+                    expectedTotalBytes = connection.contentLengthLong.takeIf { it > 0L }
+                    expectedResponseBytes = expectedTotalBytes
                 }
 
                 val startBytes = if (append) existing else 0L
@@ -201,7 +203,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
                                 val message = "Baixando " + spec.label + " · arquivo " + (fileIndex + 1) + "/" + spec.files.size +
                                     " · " + formatBytes(downloaded)
                                 setProgress(workDataOf("percent" to overall, "message" to message))
-                                setForeground(createForegroundInfo(message))
+                                setForegroundIfAllowed(createForegroundInfo(message))
                             }
                         }
                         output.fd.sync()
@@ -211,10 +213,28 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
                 // Para respostas 206, o Content-Range é a referência do intervalo;
                 // Content-Length não é usado como tamanho final do arquivo.
                 if (expectedResponseBytes != null && responseBytes != expectedResponseBytes) {
-                    throw IllegalStateException("O servidor encerrou um trecho do download antes de completar. Tente novamente.")
+                    if (responseBytes <= 0L || partial.length() <= startBytes) {
+                        throw IllegalStateException("O servidor não enviou novos bytes. Verifique a conexão Wi-Fi e tente novamente.")
+                    }
+                    // Preserve the verified prefix. The next request resumes from
+                    // the actual file length instead of rejecting a short CDN range.
+                    continue
                 }
-                if (expectedTotalBytes != null && partial.length() != expectedTotalBytes) {
-                    throw IllegalStateException("Download incompleto: o intervalo recebido não corresponde ao tamanho total informado pelo servidor.")
+                if (expectedTotalBytes != null && partial.length() < expectedTotalBytes) {
+                    // Some Hugging Face/Xet endpoints cap a 206 response to a
+                    // smaller range. Fetch the next range until the whole file exists.
+                    if (partial.length() <= startBytes) {
+                        throw IllegalStateException("O servidor não avançou o download. Tente novamente.")
+                    }
+                    continue
+                }
+                if (expectedTotalBytes != null && partial.length() > expectedTotalBytes) {
+                    partial.delete()
+                    if (!retryWithoutResume) {
+                        retryWithoutResume = true
+                        continue
+                    }
+                    throw IllegalStateException("O tamanho recebido ultrapassou o tamanho total informado pelo servidor.")
                 }
                 require(partial.length() >= fileSpec.minimumBytes) {
                     "O arquivo recebido está vazio ou incompleto."
@@ -247,6 +267,24 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+
+    private var foregroundPromotionBlocked = false
+
+    private suspend fun setForegroundIfAllowed(info: ForegroundInfo) {
+        if (foregroundPromotionBlocked) return
+        try {
+            setForeground(info)
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                e.javaClass.name == "android.app.ForegroundServiceStartNotAllowedException") {
+                foregroundPromotionBlocked = true
+                Log.w("HVT-Download", "Foreground promotion blocked by Android; continuing as regular WorkManager work", e)
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun createForegroundInfo(message: String): ForegroundInfo {
