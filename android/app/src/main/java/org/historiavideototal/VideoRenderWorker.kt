@@ -62,6 +62,17 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     override suspend fun doWork() = withContext(Dispatchers.IO) {
+        // Promote immediately, before parsing files or entering the native model loader.
+        // Android 12+ can reject promotion if WorkManager starts after the app leaves
+        // an allowed user-visible state; never continue a multi-minute render silently.
+        try {
+            setForeground(createForegroundInfo("Preparando a renderização do episódio"))
+        } catch (e: Exception) {
+            Log.e(TAG, "Android não permitiu iniciar o serviço de renderização em primeiro plano", e)
+            return@withContext Result.failure(workDataOf(
+                "error" to "O Android bloqueou o início do serviço de renderização. Abra o aplicativo, mantenha-o na tela e toque em Renderizar vídeo novamente. Detalhe: ${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+            ))
+        }
         val inputFile = inputData.getString(KEY_PAYLOAD_FILE)?.let { File(it) }
         val raw = try {
             if (inputFile != null) {
@@ -127,7 +138,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
             currentStage = "preparando o modelo visual e gerando imagens das cenas"
             setProgress(workDataOf("percent" to 3, "stage" to currentStage, "message" to "Preparando o motor de imagens"))
-            setForegroundIfAllowed(createForegroundInfo("Gerando imagens reais das cenas com IA"))
+            setForeground(createForegroundInfo("Gerando imagens reais das cenas com IA"))
             val sceneImages = prepareSceneImages(scenes, chars, visualModelId, workDir)
             currentStage = "renderizando vídeo H.264"
             if (!containsTrack(videoFile, "video/")) {
@@ -710,26 +721,6 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
 
-    // Android 12+ can reject WorkManager's foreground-service promotion when
-    // execution is resumed after the app leaves an allowed start state.
-    // Keep the user-initiated WorkManager job alive as ordinary work in that case.
-    private var foregroundPromotionBlocked = false
-
-    private suspend fun setForegroundIfAllowed(info: ForegroundInfo) {
-        if (foregroundPromotionBlocked) return
-        try {
-            setForeground(info)
-        } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= 31 &&
-                e.javaClass.name == "android.app.ForegroundServiceStartNotAllowedException") {
-                foregroundPromotionBlocked = true
-                Log.w("HVT-Render", "Foreground promotion blocked by Android; continuing as regular WorkManager work", e)
-            } else {
-                throw e
-            }
-        }
-    }
-
     private fun createForegroundInfo(message: String): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL,"Renderização de vídeo",NotificationManager.IMPORTANCE_LOW))
@@ -741,7 +732,14 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             Notification.Builder(applicationContext).setContentTitle("História para Vídeo Total").setContentText(message)
                 .setSmallIcon(android.R.drawable.presence_video_online).setOngoing(true).build()
         }
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(NOTIFICATION_ID, notification)
+        return when {
+            Build.VERSION.SDK_INT >= 35 -> ForegroundInfo(
+                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            )
+            Build.VERSION.SDK_INT >= 29 -> ForegroundInfo(
+                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+            else -> ForegroundInfo(NOTIFICATION_ID, notification)
+        }
     }
 }
