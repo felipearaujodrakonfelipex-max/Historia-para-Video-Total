@@ -18,6 +18,8 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
@@ -121,14 +123,55 @@ class NativeVideoBridge(private val activity: Activity) {
                 if (temporary.exists()) temporary.delete()
             }
 
-            // WorkManager Data is deliberately kept small: only a private file path is passed.
-            val input = workDataOf(VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath)
-            val request = OneTimeWorkRequestBuilder<VideoRenderWorker>()
-                .setInputData(input)
+            // The selected visual model is downloaded automatically before rendering.
+            // Large checkpoints are downloaded only on unmetered Wi-Fi; WorkManager
+            // keeps the dependent render request waiting until installation succeeds.
+            val modelId = parsed.optString("visualModelId", "anime_cetus_v2")
+            require(ModelDownloadWorker.modelSpec(modelId) != null) {
+                "O estilo visual selecionado não é reconhecido."
+            }
+            val manager = WorkManager.getInstance(activity.applicationContext)
+            val renderInput = workDataOf(
+                VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath
+            )
+            val renderBuilder = OneTimeWorkRequestBuilder<VideoRenderWorker>()
+                .setInputData(renderInput)
                 .addTag(VideoRenderWorker.TAG)
-                .build()
-            WorkManager.getInstance(activity.applicationContext).enqueue(request)
-            JSONObject().put("ok", true).put("workId", request.id.toString()).toString()
+            val renderRequest = renderBuilder.build()
+
+            val response = if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
+                manager.enqueue(renderRequest)
+                JSONObject()
+                    .put("ok", true)
+                    .put("workId", renderRequest.id.toString())
+                    .put("message", "Modelo já instalado; iniciando renderização.")
+            } else {
+                val wifiOnly = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.UNMETERED)
+                    .build()
+                val downloadRequest = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                    .setConstraints(wifiOnly)
+                    .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
+                    .addTag(ModelDownloadWorker.TAG)
+                    .build()
+                val dependentRender = OneTimeWorkRequestBuilder<VideoRenderWorker>()
+                    .setInputData(workDataOf(
+                        VideoRenderWorker.KEY_PAYLOAD_FILE to target.absolutePath,
+                        VideoRenderWorker.KEY_MODEL_DOWNLOAD_WORK_ID to downloadRequest.id.toString()
+                    ))
+                    .addTag(VideoRenderWorker.TAG)
+                    .build()
+                manager.beginUniqueWork(
+                    "hvt-episode-$id",
+                    ExistingWorkPolicy.KEEP,
+                    downloadRequest
+                ).then(dependentRender).enqueue()
+                JSONObject()
+                    .put("ok", true)
+                    .put("workId", dependentRender.id.toString())
+                    .put("message", "Baixando o modelo visual antes de renderizar.")
+            }
+            response.toString()
         } catch (e: Exception) {
             inputFile?.delete()
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao iniciar").toString()
@@ -143,11 +186,16 @@ class NativeVideoBridge(private val activity: Activity) {
         return try {
             val spec = ModelDownloadWorker.modelSpec(modelId)
                 ?: throw IllegalArgumentException("Modelo não reconhecido.")
-            val target = File(modelDirectory(), spec.fileName)
-            if (target.isFile && target.length() > 0L) {
-                return JSONObject().put("ok", false).put("error", "Este arquivo já está instalado.").toString()
+            if (ModelDownloadWorker.isInstalled(activity.applicationContext, modelId)) {
+                return JSONObject().put("ok", false).put("error", "Este modelo já está instalado.").toString()
             }
+            // Downloads of multi-GB models must use unmetered Wi-Fi only.
+            // WorkManager pauses the request when the device leaves an unmetered network.
+            val wifiOnly = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.UNMETERED)
+                .build()
             val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                .setConstraints(wifiOnly)
                 .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
                 .addTag(ModelDownloadWorker.TAG)
                 .build()
@@ -182,9 +230,7 @@ class NativeVideoBridge(private val activity: Activity) {
     fun getInstalledModels(): String {
         val result = JSONObject()
         for (id in ModelDownloadWorker.allModelIds()) {
-            val spec = ModelDownloadWorker.modelSpec(id) ?: continue
-            val file = File(modelDirectory(), spec.fileName)
-            result.put(id, file.isFile && file.length() > 0L)
+            result.put(id, ModelDownloadWorker.isInstalled(activity.applicationContext, id))
         }
         return result.toString()
     }
@@ -196,10 +242,13 @@ class NativeVideoBridge(private val activity: Activity) {
                 ?: throw IllegalArgumentException("Modelo não reconhecido.")
             WorkManager.getInstance(activity.applicationContext)
                 .cancelUniqueWork(ModelDownloadWorker.uniqueName(modelId))
-            val file = File(modelDirectory(), spec.fileName)
-            val partial = File(modelDirectory(), spec.fileName + ".part")
-            val deleted = (!file.exists() || file.delete()) && (!partial.exists() || partial.delete())
-            if (!deleted) throw IllegalStateException("Não foi possível remover o arquivo.")
+            val directory = ModelDownloadWorker.modelDirectory(activity.applicationContext)
+            val deleted = spec.files.all { item ->
+                val file = File(directory, item.fileName)
+                val partial = File(directory, item.fileName + ".part")
+                (!file.exists() || file.delete()) && (!partial.exists() || partial.delete())
+            }
+            if (!deleted) throw IllegalStateException("Não foi possível remover todos os arquivos do modelo.")
             JSONObject().put("ok", true).toString()
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: "Falha ao remover arquivo").toString()
@@ -208,27 +257,14 @@ class NativeVideoBridge(private val activity: Activity) {
 
     @JavascriptInterface
     fun getVoices(): String {
-        val latch = CountDownLatch(1)
-        var engine: TextToSpeech? = null
-        var result = "[]"
-        engine = TextToSpeech(activity) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                try {
-                    val list = org.json.JSONArray()
-                    engine?.voices
-                        ?.filter { it.locale.language == "pt" && !it.isNetworkConnectionRequired }
-                        ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
-                        ?.forEach { voice ->
-                            list.put(JSONObject().put("name", voice.name).put("locale", voice.locale.toLanguageTag()).put("quality", voice.quality))
-                        }
-                    result = list.toString()
-                } catch (_: Exception) { }
-            }
-            latch.countDown()
+        val list = org.json.JSONArray()
+        if (ModelDownloadWorker.isInstalled(activity.applicationContext, ModelDownloadWorker.AUDIO_MODEL_ID)) {
+            list.put(JSONObject()
+                .put("name", "Piper Miro High")
+                .put("locale", "pt-BR")
+                .put("quality", 500))
         }
-        latch.await(8, TimeUnit.SECONDS)
-        try { engine?.shutdown() } catch (_: Exception) { }
-        return result
+        return list.toString()
     }
 
     @JavascriptInterface
@@ -248,22 +284,43 @@ class NativeVideoBridge(private val activity: Activity) {
     @JavascriptInterface
     fun getStatus(workId: String): String {
         return try {
-            val info = WorkManager.getInstance(activity.applicationContext)
-                .getWorkInfoById(UUID.fromString(workId))
-                .get(3, TimeUnit.SECONDS)
-            if (info == null) JSONObject().put("state", "NOT_FOUND").toString()
-            else JSONObject()
-                .put("state", info.state.name)
-                .put("percent", info.progress.getInt("percent", 0))
-                .put("message", info.progress.getString("message") ?: "")
-                .put("uri", info.outputData.getString("uri") ?: "")
-                .put("error", info.outputData.getString("error") ?: "")
-                .toString()
+            val manager = WorkManager.getInstance(activity.applicationContext)
+            val info = manager.getWorkInfoById(UUID.fromString(workId)).get(3, TimeUnit.SECONDS)
+            if (info == null) {
+                JSONObject().put("state", "NOT_FOUND").toString()
+            } else {
+                // WorkInfo intentionally does not expose inputData. While the render
+                // request is BLOCKED, report the active model download by its tag.
+                val activeDownload = if (info.state == androidx.work.WorkInfo.State.BLOCKED) {
+                    manager.getWorkInfosByTag(ModelDownloadWorker.TAG).get(3, TimeUnit.SECONDS)
+                        .firstOrNull { !it.state.isFinished }
+                } else null
+
+                if (activeDownload != null) {
+                    JSONObject()
+                        .put("state", "RUNNING")
+                        .put("percent", activeDownload.progress.getInt("percent", 0))
+                        .put("message", activeDownload.progress.getString("message")
+                            ?: "Aguardando Wi-Fi para baixar o modelo visual.")
+                        .toString()
+                } else {
+                    JSONObject()
+                        .put("state", info.state.name)
+                        .put("percent", info.progress.getInt("percent", 0))
+                        .put("indeterminate", info.progress.getBoolean("indeterminate", false))
+                        .put("message", info.progress.getString("message") ?: "")
+                        .put("stage", info.progress.getString("stage") ?: "")
+                        .put("runAttemptCount", info.runAttemptCount)
+                        .put("uri", info.outputData.getString("uri") ?: "")
+                        .put("error", info.outputData.getString("error") ?: "")
+                        .toString()
+                }
+            }
         } catch (_: java.util.concurrent.TimeoutException) {
-            // A slow first WorkManager database query is not a render failure.
-            JSONObject().put("state", "RUNNING").put("message", "Aguardando atualização do progresso").toString()
+            JSONObject().put("state", "RUNNING")
+                .put("message", "Aguardando atualização do progresso").toString()
         } catch (e: Exception) {
-            JSONObject().put("state", "ERROR").put("error", e.message ?: "Não foi possível consultar o progresso").toString()
+            JSONObject().put("state", "ERROR")
+                .put("error", e.message ?: "Não foi possível consultar o progresso").toString()
         }
-    }
-}
+    }}

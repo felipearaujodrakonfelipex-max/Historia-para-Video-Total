@@ -6,16 +6,14 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import dev.ihorshevchuk.piper.engine.PiperCreateOptions
+import dev.ihorshevchuk.piper.engine.PiperEngine
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
-import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
-/** Local Android TTS -> PCM timeline -> AAC. No network/API dependency is used. */
+/** Piper Miro High offline TTS -> PCM timeline -> AAC. No network/API dependency is used during rendering. */
 internal class AudioPipeline(private val context: Context) {
     companion object {
         private const val SAMPLE_RATE = 44100
@@ -46,13 +44,13 @@ internal class AudioPipeline(private val context: Context) {
 
     fun render(payload: org.json.JSONObject, durationMs: Long, output: File, presentationOffsetUs: Long = 0L) {
         val pcmBytes = validateMemoryBudget(durationMs)
-        val tts = createTts()
-        val temp = File(context.cacheDir, "hvt-tts-${System.nanoTime()}")
+        val piper = createPiperEngine()
+        val temp = File(context.cacheDir, "hvt-tts-" + System.nanoTime())
         try {
             if (!temp.exists() && !temp.mkdirs()) throw IllegalStateException("Não foi possível preparar os arquivos temporários do áudio.")
             val timings = EpisodeTimeline.build(payload.optJSONArray("scenes") ?: org.json.JSONArray(), payload.optInt("secondsPerScene", 8))
             val speeches = collectSpeech(payload, timings, durationMs)
-            val wavs = synthesize(tts, speeches, temp)
+            val wavs = synthesize(piper, speeches, temp)
             val pcm = ByteArray(pcmBytes.toInt())
             for ((speech, wav) in wavs) {
                 val samples = readPcmWav(wav)
@@ -71,48 +69,61 @@ internal class AudioPipeline(private val context: Context) {
             }
             encodeAac(pcm, output, presentationOffsetUs)
         } finally {
-            try { tts.stop(); tts.shutdown() } catch (_: Exception) {}
+            try { piper.close() } catch (_: Exception) {}
             temp.deleteRecursively()
         }
     }
 
-    private fun createTts(): TextToSpeech {
-        val latch = CountDownLatch(1)
-        var engine: TextToSpeech? = null
-        var status = TextToSpeech.ERROR
-        engine = TextToSpeech(context) { result ->
-            status = result
-            latch.countDown()
+    private fun createPiperEngine(): PiperEngine {
+        if (!ModelDownloadWorker.isInstalled(context, ModelDownloadWorker.AUDIO_MODEL_ID)) {
+            throw IllegalStateException("Instale o modelo Piper Miro High na seção Modelos e áudio antes de renderizar.")
         }
-        val initialized = try {
-            latch.await(30, TimeUnit.SECONDS)
-        } catch (e: InterruptedException) {
-            try { engine?.shutdown() } catch (_: Exception) {}
-            Thread.currentThread().interrupt()
-            throw e
+        val modelDir = ModelDownloadWorker.modelDirectory(context)
+        val modelFile = File(modelDir, "pt_BR-miro-high.onnx")
+        val configFile = File(modelDir, "pt_BR-miro-high.onnx.json")
+        require(modelFile.isFile && configFile.isFile) { "Os arquivos do Piper Miro High estão incompletos. Reinstale o modelo." }
+        val espeakDirectory = ensureEspeakData()
+        return PiperEngine(
+            PiperCreateOptions(
+                modelPath = modelFile.absolutePath,
+                configPath = configFile.absolutePath,
+                espeakDataPath = espeakDirectory.absolutePath,
+                dataDir = context.filesDir.absolutePath
+            ),
+            context.filesDir
+        ).also { engine ->
+            // Libera e recria o mecanismo quando o uso de memória nativa subir demais.
+            engine.memoryThresholdBytes = 320L * 1024L * 1024L
         }
-        if (!initialized || status != TextToSpeech.SUCCESS) {
-            try { engine?.shutdown() } catch (_: Exception) {}
-            throw IllegalStateException("Síntese de voz Android não ficou disponível. Verifique se há um mecanismo TTS instalado.")
-        }
+    }
 
-        val ready = engine ?: throw IllegalStateException("Mecanismo TTS indisponível")
-        try {
-            val languageStatus = ready.setLanguage(Locale("pt", "BR"))
-            if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
-                throw IllegalStateException("O mecanismo TTS instalado não oferece português do Brasil. Instale uma voz pt-BR local nas configurações do Android.")
+    private fun ensureEspeakData(): File {
+        val target = File(context.filesDir, "espeak-ng-data")
+        if (File(target, "phontab").isFile && File(target, "phondata").isFile &&
+            File(target, "phonindex").isFile && File(target, "lang").isDirectory) return target
+        if (target.exists()) target.deleteRecursively()
+        copyAssetTree("espeak-ng-data", target)
+        require(File(target, "phontab").isFile && File(target, "phondata").isFile &&
+            File(target, "phonindex").isFile && File(target, "lang").isDirectory) {
+            "Os dados de pronúncia do Piper não foram incluídos no aplicativo. Recompile o APK com os recursos Piper."
+        }
+        return target
+    }
+
+    private fun copyAssetTree(assetPath: String, destination: File) {
+        val children = context.assets.list(assetPath) ?: emptyArray()
+        if (children.isEmpty()) {
+            destination.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destination).use { output -> input.copyTo(output) }
             }
-            val hasLocalPortugueseVoice = ready.voices?.any {
-                it.locale.language == "pt" && !it.isNetworkConnectionRequired
-            } == true
-            if (!hasLocalPortugueseVoice) {
-                throw IllegalStateException("Não há voz portuguesa local instalada. Instale uma voz pt-BR offline nas configurações de síntese de voz do Android.")
-            }
-            ready.setSpeechRate(1f)
-            return ready
-        } catch (e: Exception) {
-            try { ready.shutdown() } catch (_: Exception) {}
-            throw e
+            return
+        }
+        if (!destination.exists() && !destination.mkdirs()) {
+            throw IllegalStateException("Não foi possível preparar os dados de pronúncia.")
+        }
+        for (child in children) {
+            copyAssetTree(assetPath + "/" + child, File(destination, child))
         }
     }
 
@@ -211,58 +222,22 @@ internal class AudioPipeline(private val context: Context) {
         return null
     }
 
-    private fun synthesize(tts: TextToSpeech, speeches: List<Speech>, dir: File): List<Pair<Speech, File>> {
+    private fun synthesize(engine: PiperEngine, speeches: List<Speech>, dir: File): List<Pair<Speech, File>> {
         val files = mutableListOf<Pair<Speech, File>>()
-        val maxChars = minOf(3500, (TextToSpeech.getMaxSpeechInputLength() - 1).coerceAtLeast(1))
-
+        val maxChars = 3500
         for ((speechIndex, speech) in speeches.withIndex()) {
             val chunks = EpisodeTimeline.splitSpeechText(speech.text, maxChars)
             var offsetMs = 0L
             for ((chunkIndex, chunk) in chunks.withIndex()) {
-                val chunkSpeech = speech.copy(
-                    text = chunk,
-                    startMs = safeAdd(speech.startMs, offsetMs)
+                val chunkSpeech = speech.copy(text = chunk, startMs = safeAdd(speech.startMs, offsetMs))
+                val file = File(dir, "speech-" + speechIndex + "-" + chunkIndex + ".wav")
+                val rate = speech.rate.coerceIn(0.5f, 2f)
+                val options = engine.defaultSynthesizeOptions().copy(
+                    lengthScale = (1f / rate).coerceIn(0.5f, 2f)
                 )
-                val file = File(dir, "speech-$speechIndex-$chunkIndex.wav")
-                val availablePtVoices = tts.voices?.filter { it.locale.language == "pt" && !it.isNetworkConnectionRequired }
-                    ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "BR" }.thenBy { it.name })
-                    .orEmpty()
-                val voiceName = speech.voiceName
-                val selectedVoice = if (!voiceName.isNullOrBlank()) {
-                    availablePtVoices.firstOrNull { it.name.equals(voiceName, true) }
-                } else null
-                // Keep the same voice for every line spoken by the same character.
-                // The previous speechIndex-based fallback changed voices on every line,
-                // including narration, even when the character had no explicit voice set.
-                val speakerKey = speech.speakerKey.trim().ifBlank { "narrator" }.lowercase(Locale.ROOT)
-                val fallbackIndex = if (availablePtVoices.isEmpty()) -1
-                    else (speakerKey.hashCode() and Int.MAX_VALUE) % availablePtVoices.size
-                val fallbackVoice = availablePtVoices.getOrNull(fallbackIndex)
-                val chosenVoice = selectedVoice ?: fallbackVoice
-                    ?: throw IllegalStateException("Nenhuma voz local em português está disponível para a fala.")
-                if (tts.setVoice(chosenVoice) != TextToSpeech.SUCCESS) {
-                    throw IllegalStateException("Não foi possível selecionar a voz local para ${speech.speakerKey}.")
-                }
-                val normalizedRate = speech.rate.coerceIn(0.5f, 2f)
-                tts.setSpeechRate(normalizedRate)
-
-                val latch = CountDownLatch(1)
-                var failed = false
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String) {}
-                    override fun onDone(id: String) { latch.countDown() }
-                    @Deprecated("Deprecated in Android")
-                    override fun onError(id: String) { failed = true; latch.countDown() }
-                    override fun onError(id: String, errorCode: Int) { failed = true; latch.countDown() }
-                })
-                val params = android.os.Bundle()
-                val utteranceId = "hvt-$speechIndex-$chunkIndex"
-                if (tts.synthesizeToFile(chunkSpeech.text, params, file, utteranceId) != TextToSpeech.SUCCESS) {
-                    throw IllegalStateException("Não foi possível iniciar a síntese do bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
-                }
-                val timeoutMs = (EpisodeTimeline.estimateMs(chunk) * 2.0 / normalizedRate).toLong().coerceIn(60_000L, 600_000L)
-                if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS) || failed || !file.exists() || file.length() < 44L) {
-                    throw IllegalStateException("Falha ao gerar o bloco ${chunkIndex + 1} da fala ${speechIndex + 1}")
+                engine.synthesizeToFile(chunkSpeech.text, file.absolutePath, options)
+                if (!file.isFile || file.length() < 44L) {
+                    throw IllegalStateException("O Piper não conseguiu gerar o bloco " + (chunkIndex + 1) + " da fala " + (speechIndex + 1) + ".")
                 }
                 files += chunkSpeech to file
                 offsetMs = safeAdd(offsetMs, EpisodeTimeline.estimateMs(chunk))
@@ -282,16 +257,22 @@ internal class AudioPipeline(private val context: Context) {
         var sampleRate = 0
         var channels = 0
         var bitsPerSample = 0
+        var encoding = 0
         var dataStart = -1
         var dataSize = 0
 
         while (position <= bytes.size - 8) {
             val chunkId = String(bytes, position, 4)
-            val chunkSize = (bytes[position + 4].toLong() and 0xffL) or
+            val declaredChunkSize = (bytes[position + 4].toLong() and 0xffL) or
                 ((bytes[position + 5].toLong() and 0xffL) shl 8) or
                 ((bytes[position + 6].toLong() and 0xffL) shl 16) or
                 ((bytes[position + 7].toLong() and 0xffL) shl 24)
             val chunkStart = position + 8
+            // Piper writes IEEE-float WAV files with an unspecified (0xffffffff) data length.
+            val chunkSize = if (String(bytes, position, 4) == "data" &&
+                (declaredChunkSize == 0xffffffffL || declaredChunkSize == 0L)) {
+                (bytes.size - chunkStart).toLong()
+            } else declaredChunkSize
             val chunkEnd = chunkStart.toLong() + chunkSize
             if (chunkEnd > bytes.size || chunkEnd < chunkStart) {
                 throw IllegalStateException("Chunk WAV ultrapassa o tamanho do arquivo")
@@ -300,7 +281,7 @@ internal class AudioPipeline(private val context: Context) {
             when (chunkId) {
                 "fmt " -> {
                     if (chunkSize < 16L) throw IllegalStateException("Cabeçalho WAV incompleto")
-                    val encoding = (bytes[chunkStart].toInt() and 0xff) or
+                    encoding = (bytes[chunkStart].toInt() and 0xff) or
                         ((bytes[chunkStart + 1].toInt() and 0xff) shl 8)
                     channels = (bytes[chunkStart + 2].toInt() and 0xff) or
                         ((bytes[chunkStart + 3].toInt() and 0xff) shl 8)
@@ -310,7 +291,7 @@ internal class AudioPipeline(private val context: Context) {
                         ((bytes[chunkStart + 7].toInt() and 0xff) shl 24)
                     bitsPerSample = (bytes[chunkStart + 14].toInt() and 0xff) or
                         ((bytes[chunkStart + 15].toInt() and 0xff) shl 8)
-                    if (encoding != 1) throw IllegalStateException("Formato TTS não é PCM linear")
+                    if (encoding != 1 && encoding != 3) throw IllegalStateException("Formato WAV do modelo de voz não suportado")
                 }
                 "data" -> {
                     dataStart = chunkStart
@@ -324,10 +305,12 @@ internal class AudioPipeline(private val context: Context) {
             position = paddedEnd.toInt()
         }
 
-        if (dataStart < 0 || sampleRate !in 4000..192000 || channels !in 1..8 || bitsPerSample != 16) {
-            throw IllegalStateException("WAV TTS precisa ser PCM de 16 bits com formato válido")
+        if (dataStart < 0 || sampleRate !in 4000..192000 || channels !in 1..8 ||
+            !((encoding == 1 && bitsPerSample == 16) || (encoding == 3 && bitsPerSample == 32))) {
+            throw IllegalStateException("WAV do modelo de voz precisa ser PCM16 ou float32 válido")
         }
-        val bytesPerFrame = channels * BYTES_PER_SAMPLE
+        val bytesPerSample = bitsPerSample / 8
+        val bytesPerFrame = channels * bytesPerSample
         val frames = minOf(dataSize, bytes.size - dataStart) / bytesPerFrame
         if (frames <= 0) throw IllegalStateException("WAV TTS sem amostras de áudio")
 
@@ -335,8 +318,17 @@ internal class AudioPipeline(private val context: Context) {
         for (frame in 0 until frames) {
             var sum = 0
             for (channel in 0 until channels) {
-                val at = dataStart + (frame * channels + channel) * BYTES_PER_SAMPLE
-                sum += (((bytes[at + 1].toInt() shl 8) or (bytes[at].toInt() and 0xff)).toShort()).toInt()
+                val at = dataStart + (frame * channels + channel) * bytesPerSample
+                if (encoding == 1) {
+                    sum += (((bytes[at + 1].toInt() shl 8) or (bytes[at].toInt() and 0xff)).toShort()).toInt()
+                } else {
+                    val bits = (bytes[at].toInt() and 0xff) or
+                        ((bytes[at + 1].toInt() and 0xff) shl 8) or
+                        ((bytes[at + 2].toInt() and 0xff) shl 16) or
+                        ((bytes[at + 3].toInt() and 0xff) shl 24)
+                    val sample = java.lang.Float.intBitsToFloat(bits).coerceIn(-1f, 1f)
+                    sum += (sample * 32767f).toInt()
+                }
             }
             mono[frame] = (sum / channels).toShort()
         }

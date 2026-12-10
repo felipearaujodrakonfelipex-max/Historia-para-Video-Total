@@ -12,7 +12,7 @@ Projeto de código aberto para escrever histórias, organizá-las em cenas e pro
 - Salvamento de vários projetos locais em IndexedDB, com seletor para reabri-los.
 - Importação/exportação de projetos JSON.
 - Renderização alternativa WebM por Canvas + MediaRecorder no navegador.
-- No APK Android: WorkManager, MediaCodec H.264, TextToSpeech local, AAC-LC, MediaMuxer e publicação MP4 pela MediaStore.
+- No APK Android: WorkManager, MediaCodec H.264, motor Piper nativo, AAC-LC, MediaMuxer e publicação MP4 pela MediaStore.
 - Service Worker com cache offline do parser e dos arquivos web.
 
 ## Limitações reais
@@ -20,7 +20,7 @@ Projeto de código aberto para escrever histórias, organizá-las em cenas e pro
 Esta versão ainda não é o produto TOTAL final:
 - Os personagens do motor Android são figuras procedurais simples (até três por cena), não animações avançadas com rig.
 - Não há sincronização labial, música de fundo nem efeitos sonoros.
-- As vozes dependem dos pacotes pt-BR instalados no Android; a disponibilidade de várias vozes não é garantida.
+- O perfil Piper Miro High é uma voz pt-BR única; o modelo não fornece múltiplos timbres independentes para cada personagem.
 - O PCM de áudio é mantido em memória com verificação de orçamento. Episódios muito longos podem ser recusados para evitar falta de memória.
 - O renderizador web gera WebM e não incorpora a faixa TTS Android.
 - O APK precisa ser instalado e testado no aparelho-alvo. Uma compilação bem-sucedida não prova desempenho, sincronização ou compatibilidade de todas as vozes no Galaxy A25.
@@ -44,7 +44,7 @@ python3 tools/validate_project.py
 bash tools/test_timeline_kotlin.sh
 ```
 
-Os testes de parser/timeline e as verificações estruturais não substituem a execução de MediaCodec, TextToSpeech e MediaMuxer em um aparelho Android.
+Os testes de parser/timeline e as verificações estruturais não substituem a execução de Piper, MediaCodec e MediaMuxer em um aparelho Android.
 
 ## Estrutura principal
 
@@ -61,10 +61,40 @@ O ZIP legado incluído no repositório é um snapshot anterior; use os arquivos 
 
 MIT. Não há chave de API nem serviço de renderização pago obrigatório.
 
-## Gerenciador de modelos e áudio (APK Android)
+## Modelos locais e geração automática (APK Android)
 
-A aba **Modelos e áudio** permite iniciar downloads sob demanda dos arquivos de estilo visual e do modelo Kokoro. Os downloads são executados pelo WorkManager, exibem progresso, verificam o espaço livre e guardam o arquivo final em `filesDir/models` (armazenamento privado do aplicativo). Arquivos parciais ficam separados até a conclusão; o usuário pode remover cada arquivo pela própria interface. Nenhum modelo é baixado automaticamente e os pesos não são mantidos permanentemente na RAM.
+O APK foi ampliado para preparar e utilizar modelos locais no próprio aparelho, sem exigir conta, chave de API ou servidor de geração.
 
-**Limitações desta etapa:** o gerenciador baixa e armazena os arquivos; ele ainda não integra os checkpoints Stable Diffusion ao motor de geração visual nem o LiteRT-LM Kokoro ao `AudioPipeline`. O renderizador continua usando o TTS nativo do Android até a integração e validação desses motores. O arquivo Kokoro escolhido com sufixo `Google_Tensor_G5` foi otimizado para Tensor G5 e não está validado no Exynos 1280 do Galaxy A25. O download desse arquivo não garante execução no aparelho.
+### Modelos visuais
 
-Os checkpoints visuais ocupam vários gigabytes. A instalação é manual, um arquivo por vez, e será bloqueada se o armazenamento não tiver espaço suficiente. Os arquivos ficam no espaço privado do app e são removidos se o aplicativo for desinstalado.
+O aplicativo oferece três estilos selecionáveis:
+
+- **Anime:** CetusMix V2 FP16 (`Cetus-Mix-v2-fp16.safetensors`).
+- **Realista:** MajicMIX Realistic V5 FP16 (`majicmixRealistic_v5.safetensors`).
+- **Dreamcore:** Dreamlike Diffusion 1.0 FP16 (`dreamlike-diffusion-1.0.safetensors`).
+
+Quando o modelo visual escolhido ainda não está instalado, o fluxo Android cria uma tarefa de download e coloca a renderização na fila para começar depois da instalação. O download exige rede Wi-Fi não tarifada, mostra o progresso, valida os arquivos e mantém arquivos parciais para permitir retomada. Os modelos são guardados no armazenamento privado do aplicativo.
+
+O motor nativo baseado em **stable-diffusion.cpp**, integrado ao Android por JNI, prepara as imagens das cenas a partir do checkpoint selecionado. O renderizador Android utiliza as imagens geradas como parte da composição do vídeo. A geração real, o desempenho e a compatibilidade de cada checkpoint ainda precisam ser confirmados em execução no aparelho; a existência do código e uma compilação bem-sucedida, isoladamente, não comprovam esses testes.
+
+### Voz em português brasileiro
+
+- **Piper Miro High pt-BR**, com os arquivos `pt_BR-miro-high.onnx` e `pt_BR-miro-high.onnx.json`.
+- O download e a instalação do modelo de voz são locais. O arquivo ONNX tem verificação SHA-256.
+- O `AudioPipeline` integra o Piper ao fluxo Android e prepara o áudio para a faixa AAC do MP4.
+- Miro High é uma voz pt-BR única; não representa vários timbres independentes para cada personagem.
+
+### Fila de renderização e acompanhamento
+
+- WorkManager coordena o download do modelo e a tarefa de renderização dependente.
+- A interface Android consulta o estado e o progresso das tarefas.
+- O vídeo usa o pipeline nativo Android com MediaCodec H.264, MediaMuxer e MediaStore.
+- A seleção e a instalação de modelos não devem apagar projetos, roteiros, cenas ou personagens existentes.
+
+### Estado da validação
+
+As alterações mais recentes também corrigem problemas encontrados na compilação Kotlin: importação de `ByteBuffer`, consulta de estado do WorkManager e chamadas suspensas de progresso/notificação no worker de download. A compilação do APK após essas correções ainda precisa terminar com sucesso no GitHub Actions. Depois disso, é necessário instalar e testar o APK no aparelho para validar download, inferência dos modelos, áudio e exportação MP4.
+
+O workflow prepara Piper e stable-diffusion.cpp e compila o APK debug. Consulte [ANDROID-CLOUD-BUILD.md](ANDROID-CLOUD-BUILD.md).
+
+**Licenças de terceiros:** verifique as licenças do Piper Kotlin, do modelo Piper Miro High e de cada checkpoint visual nos respectivos repositórios antes de redistribuir modelos ou APKs que os incluam.

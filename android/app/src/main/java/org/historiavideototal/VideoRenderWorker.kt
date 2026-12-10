@@ -8,6 +8,10 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaExtractor
 import android.graphics.Canvas
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
@@ -30,6 +34,14 @@ import java.nio.ByteBuffer
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancelAndJoin
+import android.os.SystemClock
+import android.util.Log
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Native local renderer: draws every story scene into an AVC/H.264 MP4 using
@@ -43,12 +55,24 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     companion object {
         const val KEY_PAYLOAD = "episode_payload" // Legacy compatibility.
         const val KEY_PAYLOAD_FILE = "episode_payload_file"
+        const val KEY_MODEL_DOWNLOAD_WORK_ID = "model_download_work_id"
         const val TAG = "hvt-native-render"
         private const val CHANNEL = "hvt_render"
         private const val NOTIFICATION_ID = 2202
     }
 
     override suspend fun doWork() = withContext(Dispatchers.IO) {
+        // Promote immediately, before parsing files or entering the native model loader.
+        // Android 12+ can reject promotion if WorkManager starts after the app leaves
+        // an allowed user-visible state; never continue a multi-minute render silently.
+        try {
+            setForeground(createForegroundInfo("Preparando a renderização do episódio"))
+        } catch (e: Exception) {
+            Log.e(TAG, "Android não permitiu iniciar o serviço de renderização em primeiro plano", e)
+            return@withContext Result.failure(workDataOf(
+                "error" to "O Android bloqueou o início do serviço de renderização. Abra o aplicativo, mantenha-o na tela e toque em Renderizar vídeo novamente. Detalhe: ${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+            ))
+        }
         val inputFile = inputData.getString(KEY_PAYLOAD_FILE)?.let { File(it) }
         val raw = try {
             if (inputFile != null) {
@@ -66,7 +90,9 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             return@withContext Result.failure(workDataOf("error" to (e.message ?: "Não foi possível ler o roteiro.")))
         } ?: run {
             inputFile?.delete()
-            return@withContext Result.failure()
+            return@withContext Result.failure(
+                workDataOf("error" to "O motor Android não recebeu o arquivo do roteiro. Volte ao editor e tente renderizar novamente.")
+            )
         }
         val payload = try { JSONObject(raw) } catch (_: Exception) {
             inputFile?.delete()
@@ -79,35 +105,51 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
         val title = payload.optString("title", "historia-para-video").ifBlank { "historia-para-video" }
         val seconds = payload.optInt("secondsPerScene", 8).coerceIn(2, 30)
-        val timings = EpisodeTimeline.build(scenes, seconds)
-        val episodeDurationMs = EpisodeTimeline.totalDuration(timings)
+        val timings = try {
+            EpisodeTimeline.build(scenes, seconds)
+        } catch (e: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(
+                workDataOf("error" to ("Não foi possível preparar a duração das cenas: " + (e.message ?: e.javaClass.simpleName)))
+            )
+        }
+        val episodeDurationMs = try {
+            EpisodeTimeline.totalDuration(timings)
+        } catch (e: Exception) {
+            inputFile?.delete()
+            return@withContext Result.failure(
+                workDataOf("error" to ("Não foi possível calcular a duração do episódio: " + (e.message ?: e.javaClass.simpleName)))
+            )
+        }
         val quality = payload.optInt("height", 480)
         val height = if (quality >= 720) 720 else 480
         val width = if (height == 720) 1280 else 854
         val captions = payload.optBoolean("captions", true)
+        val visualModelId = payload.optString("visualModelId", "anime_cetus_v2")
         val chars = payload.optJSONArray("characters") ?: JSONArray()
-        val firstCharacter = if (chars.length() > 0) chars.optJSONObject(0) else null
-        val characterName = firstCharacter?.optString("name", "H")?.take(1) ?: "H"
-        val colorString = firstCharacter?.optString("color", "#9b8cff") ?: "#9b8cff"
-        val characterColor = try { Color.parseColor(colorString) } catch (_: Exception) { Color.rgb(155,140,255) }
-
         // Keep validated phase outputs in filesDir so WorkManager can reuse them after process death.
         val workDir = File(applicationContext.filesDir, "episode-work/$id").apply { mkdirs() }
         val videoFile = File(workDir, "video-h264.mp4")
         val audioFile = File(workDir, "audio-aac.m4a")
         val outFile = File(workDir, "episode-final.mp4")
         val checkpointFile = File(workDir, "checkpoint.json")
+        var currentStage = "validando memória e arquivos do episódio"
         try {
             AudioPipeline(applicationContext).validateMemoryBudget(episodeDurationMs)
-            setForeground(createForegroundInfo("Preparando vídeo H.264"))
+            currentStage = "preparando o modelo visual e gerando imagens das cenas"
+            setProgress(workDataOf("percent" to 3, "stage" to currentStage, "message" to "Preparando o motor de imagens"))
+            setForeground(createForegroundInfo("Gerando imagens reais das cenas com IA"))
+            val sceneImages = prepareSceneImages(scenes, chars, visualModelId, workDir)
+            currentStage = "renderizando vídeo H.264"
             if (!containsTrack(videoFile, "video/")) {
                 videoFile.delete()
-                renderVideo(scenes, timings, chars, videoFile, width, height, captions, characterName, characterColor)
+                renderVideo(scenes, timings, sceneImages, videoFile, width, height, captions)
                 if (!containsTrack(videoFile, "video/")) throw IllegalStateException("A etapa de vídeo não produziu uma faixa válida")
                 writeCheckpoint(checkpointFile, "video-complete")
             } else setProgress(workDataOf("percent" to 72, "message" to "Vídeo H.264 recuperado do checkpoint"))
 
-            setProgress(workDataOf("percent" to 72, "message" to "Gerando diálogos e narração com voz local"))
+            currentStage = "gerando voz local Piper e áudio AAC"
+            setProgress(workDataOf("percent" to 72, "stage" to currentStage, "message" to "Gerando diálogos e narração com voz local"))
             if (!containsTrack(audioFile, "audio/")) {
                 audioFile.delete()
                 val videoStartUs = firstTrackSampleTimeUs(videoFile, "video/")
@@ -116,31 +158,196 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                 writeCheckpoint(checkpointFile, "audio-complete")
             } else setProgress(workDataOf("percent" to 88, "message" to "Áudio AAC recuperado do checkpoint"))
 
-            setProgress(workDataOf("percent" to 90, "message" to "Unindo faixas H.264 e AAC"))
+            currentStage = "unindo vídeo H.264 e áudio AAC"
+            setProgress(workDataOf("percent" to 90, "stage" to currentStage, "message" to "Unindo vídeo H.264 e áudio AAC"))
             if (!hasAudioAndVideo(outFile)) {
                 outFile.delete()
                 AudioPipeline(applicationContext).muxAudioVideo(videoFile, audioFile, outFile)
             }
             validateMp4(outFile)
             writeCheckpoint(checkpointFile, "mux-complete")
-            setProgress(workDataOf("percent" to 96, "message" to "Salvando na galeria"))
+            currentStage = "salvando o MP4 na galeria"
+            setProgress(workDataOf("percent" to 96, "stage" to currentStage, "message" to "Salvando na galeria"))
             val uri = publishToGallery(outFile, title)
             workDir.deleteRecursively()
             inputFile?.delete()
             setProgress(workDataOf("percent" to 100, "message" to "Concluído"))
             Result.success(workDataOf("uri" to uri.toString()))
         } catch (e: Exception) {
-            // This request is terminal (Result.failure), so remove its private work files.
-            // A process death without this catch is handled by WorkManager and can reuse checkpoints.
-            inputFile?.delete()
-            workDir.deleteRecursively()
-            Result.failure(workDataOf("error" to (e.message ?: e.javaClass.simpleName)))
+            // Keep diagnostic logs and completed scene images/checkpoints for investigation and recovery.
+            Log.e(TAG, "Falha durante ${currentStage} (workId=${id})", e)
+            setProgress(workDataOf(
+                "percent" to 0,
+                "stage" to currentStage,
+                "message" to "Falha durante ${currentStage}"
+            ))
+            Result.failure(workDataOf(
+                "error" to "Etapa: ${currentStage}. ${e.javaClass.simpleName}: ${e.message ?: "sem mensagem"}"
+            ))
+        }
+    }
+
+    private suspend fun prepareSceneImages(
+        scenes: JSONArray,
+        characters: JSONArray,
+        modelId: String,
+        workDir: File
+    ): List<File> {
+        val modelFileName = when (modelId) {
+            "anime_cetus_v2" -> "Cetus-Mix-v2-fp16.safetensors"
+            "realistic_majicmix_v5" -> "majicmixRealistic_v5.safetensors"
+            "dreamcore_dreamlike_v1" -> "dreamlike-diffusion-1.0.safetensors"
+            else -> throw IllegalArgumentException("Estilo visual não reconhecido.")
+        }
+        if (!ModelDownloadWorker.isInstalled(applicationContext, modelId)) {
+            throw IllegalStateException("O modelo visual escolhido ainda não está instalado. Abra Modelos e instale o estilo selecionado.")
+        }
+        val modelFile = ModelDownloadWorker.modelFile(applicationContext, modelId, modelFileName)
+            ?: throw IllegalStateException("O arquivo do modelo visual não foi encontrado.")
+        val stylePrompt = when (modelId) {
+            "anime_cetus_v2" -> "anime illustration, high quality Japanese animation, expressive character design, detailed anime background, cinematic composition"
+            "realistic_majicmix_v5" -> "photorealistic cinematic photography, natural lighting, realistic materials, detailed environment, professional film still"
+            else -> "dreamcore surreal fantasy, ethereal atmosphere, liminal dreamlike environment, poetic cinematic composition, intricate details"
+        }
+        val castPrompt = buildString {
+            for (index in 0 until characters.length()) {
+                val item = characters.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                val description = item.optString("description").trim()
+                if (name.isNotBlank() && description.isNotBlank()) append("$name: $description. ")
+            }
+        }.take(900)
+        val output = ArrayList<File>(scenes.length())
+        try {
+            for (index in 0 until scenes.length()) {
+                if (isStopped) throw InterruptedException("Geração de imagens cancelada")
+                val target = File(workDir, "scene-image-%04d.png".format(index + 1))
+                var cached = false
+                if (target.isFile && target.length() > 8_000L) {
+                    val existing = BitmapFactory.decodeFile(target.absolutePath)
+                    if (existing != null && existing.width >= 256 && existing.height >= 256) {
+                        existing.recycle()
+                        cached = true
+                    } else {
+                        existing?.recycle()
+                        target.delete()
+                    }
+                }
+                if (!cached) {
+                    val scene = scenes.optJSONObject(index) ?: JSONObject()
+                    val description = scene.optString("text", scene.optString("description", "Cena ${index + 1}")).trim()
+                    val prompt = "$stylePrompt. Scene: $description. Characters and appearance: $castPrompt. coherent visual storytelling, rich detailed environment, balanced framing, no text, no watermark"
+                        .take(1800)
+                    val sceneCount = scenes.length().coerceAtLeast(1)
+                    val basePercent = 3 + (index * 24 / sceneCount)
+                    val sceneSpan = maxOf(1, ((index + 1) * 24 / sceneCount) - (index * 24 / sceneCount))
+                    setProgress(workDataOf(
+                        "percent" to basePercent,
+                        "stage" to "inicializando o modelo de imagens",
+                        "indeterminate" to true,
+                        "message" to "Preparando o carregamento do modelo IA · cena ${index + 1}/${scenes.length()}"
+                    ))
+                    val bitmap = coroutineScope {
+                        val loadStartedAt = SystemClock.elapsedRealtime()
+                        val lastNativeUpdate = AtomicLong(loadStartedAt)
+                        val progressLock = Any()
+                        val heartbeat = launch(Dispatchers.IO) {
+                            while (isActive) {
+                                delay(10_000)
+                                synchronized(progressLock) {
+                                    val now = SystemClock.elapsedRealtime()
+                                    val elapsedSinceNative = now - lastNativeUpdate.get()
+                                    if (elapsedSinceNative >= 10_000L) {
+                                        val elapsedSeconds = ((now - loadStartedAt) / 1000L)
+                                        // This is deliberately indeterminate: model creation has no byte counter.
+                                        setProgressAsync(workDataOf(
+                                            "percent" to basePercent,
+                                            "stage" to "carregando os pesos do modelo visual",
+                                            "indeterminate" to true,
+                                            "message" to "Carregando o modelo IA · cena ${index + 1}/${scenes.length()} · ${elapsedSeconds}s · aguardando atividade do motor"
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        try {
+                            withContext(Dispatchers.IO) {
+                                ImageGenerationEngine.generateBitmap(
+                                    modelFile, prompt, 42000L + index.toLong(),
+                                    onProgress = { stage, completed, total, detail, bytesProcessed, elapsedSeconds ->
+                                        synchronized(progressLock) {
+                                            lastNativeUpdate.set(SystemClock.elapsedRealtime())
+                                            val stageName = stage.lowercase()
+                                            val fraction = if (stageName == "loading") {
+                                                if (modelFile.length() > 0L && bytesProcessed > 0L)
+                                                    (bytesProcessed.toDouble() / modelFile.length().toDouble()).coerceIn(0.0, 1.0)
+                                                else 0.0
+                                            } else if (total > 0) {
+                                                (completed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+                                            } else 0.0
+                                            val stageProgress = when (stageName) {
+                                                "loading" -> 0.55 * fraction
+                                                "conditioning" -> 0.60
+                                                "sampling" -> 0.60 + 0.30 * fraction
+                                                "vae_decode" -> 0.93
+                                                "encoding" -> 0.98
+                                                else -> 0.0
+                                            }
+                                            val percent = (basePercent + (sceneSpan * stageProgress).toInt())
+                                                .coerceIn(basePercent, basePercent + sceneSpan)
+                                            val indeterminate = stageName == "loading" && bytesProcessed <= 0L
+                                            val stageLabel = when (stageName) {
+                                                "loading" -> if (bytesProcessed > 0L) {
+                                                    "Carregando pesos · ${bytesProcessed / (1024L * 1024L)}/${modelFile.length() / (1024L * 1024L)} MB · ${elapsedSeconds.toInt()}s"
+                                                } else {
+                                                    "Carregando pesos do modelo · ${detail.take(110)} · ${elapsedSeconds.toInt()}s"
+                                                }
+                                                "conditioning" -> "Preparando descrição da cena"
+                                                "sampling" -> "Gerando imagem · etapa ${completed.coerceAtLeast(0)}/${total.coerceAtLeast(0)}"
+                                                "vae_decode" -> "Finalizando imagem"
+                                                "encoding" -> "Codificando imagem"
+                                                else -> detail.ifBlank { "Processando imagem com IA" }
+                                            }
+                                            setProgressAsync(workDataOf(
+                                                "percent" to percent,
+                                                "stage" to stageLabel,
+                                                "indeterminate" to indeterminate,
+                                                "message" to "${stageLabel} · cena ${index + 1}/${scenes.length()}"
+                                            ))
+                                        }
+                                    }
+                                )
+                            }
+                        } finally {
+                            heartbeat.cancelAndJoin()
+                        }
+                    }
+                    val temp = File(workDir, target.name + ".tmp")
+                    try {
+                        FileOutputStream(temp).use { stream ->
+                            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                                throw IllegalStateException("Não foi possível salvar a imagem gerada da cena ${index + 1}.")
+                            }
+                            stream.fd.sync()
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    if (target.exists() && !target.delete()) throw IllegalStateException("Não foi possível substituir a imagem temporária.")
+                    if (!temp.renameTo(target)) throw IllegalStateException("Não foi possível finalizar a imagem da cena ${index + 1}.")
+                }
+                output.add(target)
+            }
+            return output
+        } finally {
+            // Libera os pesos FP16 antes da codificação H.264 e da síntese de áudio.
+            ImageGenerationEngine.release()
         }
     }
 
     private fun renderVideo(
-        scenes: JSONArray, timings: List<EpisodeTimeline.SceneTiming>, characters: JSONArray, file: File, width: Int, height: Int,
-        captions: Boolean, character: String, characterColor: Int
+        scenes: JSONArray, timings: List<EpisodeTimeline.SceneTiming>, sceneImages: List<File>, file: File, width: Int, height: Int,
+        captions: Boolean
     ) {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -168,41 +375,24 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(183,243,240); textSize = width * .022f; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD) }
             val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = width * .027f; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL) }
             val shape = Paint(Paint.ANTI_ALIAS_FLAG)
-            val palettes = arrayOf(
-                intArrayOf(Color.rgb(22,38,65), Color.rgb(72,58,101), Color.rgb(19,42,64)),
-                intArrayOf(Color.rgb(25,57,57), Color.rgb(46,88,94), Color.rgb(17,39,52)),
-                intArrayOf(Color.rgb(66,38,49), Color.rgb(103,60,75), Color.rgb(35,29,55)),
-                intArrayOf(Color.rgb(45,45,75), Color.rgb(77,74,115), Color.rgb(20,34,60))
-            )
-            val backgrounds: Array<android.graphics.Shader> = Array(palettes.size) { index ->
-                android.graphics.LinearGradient(
-                    0f, 0f, width.toFloat(), height.toFloat(), palettes[index], null,
-                    android.graphics.Shader.TileMode.CLAMP
-                )
-            }
             val startNs = System.nanoTime()
 
             for (sceneIndex in 0 until scenes.length()) {
                 val scene = scenes.optJSONObject(sceneIndex) ?: JSONObject()
                 val text = scene.optString("text", "Cena ${sceneIndex + 1}")
                 val sceneFrameCount = frameCounts.getOrElse(sceneIndex) { 1 }
+                val sceneBitmap = BitmapFactory.decodeFile(sceneImages[sceneIndex].absolutePath)
+                    ?: throw IllegalStateException("Não foi possível abrir a imagem gerada para a cena ${sceneIndex + 1}.")
                 for (localFrame in 0 until sceneFrameCount) {
                     if (isStopped) throw InterruptedException("Renderização cancelada")
                     val sceneTimeMs = localFrame * 1000L / 24L
                     val caption = activeCaption(scene, sceneTimeMs)
-                    val speakerName = activeSpeaker(scene, sceneTimeMs)
-                    val frameCharacters = if (speakerName.isNullOrBlank()) characters else JSONArray().apply {
-                        for (characterIndex in 0 until characters.length()) {
-                            val candidate = characters.optJSONObject(characterIndex) ?: continue
-                            if (candidate.optString("name").equals(speakerName, ignoreCase = true)) put(candidate)
-                        }
-                    }
                     val hasOrderedSegments = (scene.optJSONArray("segments")?.length() ?: 0) > 0
                     val hasLegacySpeech = (scene.optJSONArray("dialogues")?.length() ?: 0) > 0 || scene.optString("narration", "").isNotBlank()
                     val fallbackCaption = if (hasOrderedSegments || hasLegacySpeech) "" else text
                     val canvas: Canvas = surface.lockHardwareCanvas()
                     try {
-                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), localFrame, ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, backgrounds, frameCharacters, character, characterColor, captions, paint, small, body, shape)
+                        drawFrame(canvas, width, height, sceneIndex, scenes.length(), ((frameIndex + 1).toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f), text, caption ?: fallbackCaption, sceneBitmap, captions, paint, small, body, shape)
                     } finally {
                         surface.unlockCanvasAndPost(canvas)
                     }
@@ -217,6 +407,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
                     val waitNs = targetNs - System.nanoTime()
                     if (waitNs > 0) Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
                 }
+                sceneBitmap.recycle()
             }
             encoder.signalEndOfInputStream()
             while (!outputEos) {
@@ -355,34 +546,27 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 
     private fun drawFrame(
-        c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, frame: Int, progressFraction: Float, text: String, captionText: String,
-        backgrounds: Array<android.graphics.Shader>, characters: JSONArray, character: String, characterColor: Int, captions: Boolean,
-        titlePaint: Paint, smallPaint: Paint, bodyPaint: Paint, p: Paint
+        c: Canvas, w: Int, h: Int, sceneIndex: Int, total: Int, progressFraction: Float, text: String, captionText: String,
+        sceneImage: Bitmap, captions: Boolean, titlePaint: Paint, smallPaint: Paint, bodyPaint: Paint, p: Paint
     ) {
-        val phase = frame / 24f
-        // The hardware Canvas requires a complete frame; the expanded background
-        // also covers the edges while the camera drifts horizontally.
-        c.save()
-        c.translate((kotlin.math.sin(phase * .18f) * w * .012f).toFloat(), 0f)
-        p.alpha = 255
-        p.shader = backgrounds[sceneIndex % backgrounds.size]
-        c.drawRect(-w * .02f, 0f, w * 1.02f, h.toFloat(), p)
-        p.shader = null
-        p.color = Color.argb(60, 180, 145, 255)
-        c.drawCircle(w*.78f,h*.28f,min(w,h)*(.19f + .012f*kotlin.math.sin(phase*2)),p)
-        val count = characters.length().coerceAtMost(3)
-        if (count == 0) {
-            drawAnimatedCharacter(c, p, character, characterColor, w*.24f, h*.56f, phase, w, h)
+        // A imagem gerada pelo checkpoint é o cenário e contém os personagens da cena.
+        // O recorte central preserva a proporção do vídeo sem desenhar bonecos artificiais.
+        val imageRatio = sceneImage.width.toFloat() / sceneImage.height.toFloat()
+        val targetRatio = w.toFloat() / h.toFloat()
+        val sourceRect = if (imageRatio > targetRatio) {
+            val cropWidth = (sceneImage.height * targetRatio).toInt().coerceAtLeast(1)
+            val left = (sceneImage.width - cropWidth) / 2
+            Rect(left, 0, left + cropWidth, sceneImage.height)
         } else {
-            for (i in 0 until count) {
-                val item = characters.optJSONObject(i) ?: JSONObject()
-                val name = item.optString("name", "P").take(1).ifBlank { "P" }
-                val color = try { Color.parseColor(item.optString("color", "#9b8cff")) } catch (_: Exception) { Color.rgb(155,140,255) }
-                val x = w * (if (count == 1) .24f else .19f + i * .19f)
-                drawAnimatedCharacter(c, p, name, color, x, h*.56f, phase + i*.8f, w, h)
-            }
+            val cropHeight = (sceneImage.width / targetRatio).toInt().coerceAtLeast(1)
+            val top = (sceneImage.height - cropHeight) / 2
+            Rect(0, top, sceneImage.width, top + cropHeight)
         }
-        c.restore()
+        p.style = Paint.Style.FILL
+        p.shader = null
+        p.alpha = 255
+        p.isFilterBitmap = true
+        c.drawBitmap(sceneImage, sourceRect, RectF(0f, 0f, w.toFloat(), h.toFloat()), p)
         c.drawText("CENA ${sceneIndex+1} / $total",w*.42f,h*.28f,smallPaint)
         drawWrapped(c, text, w*.42f,h*.40f,w*.51f,titlePaint,3)
         if (captions) {
@@ -392,27 +576,6 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
         p.color = Color.argb(170,255,255,255)
         c.drawRect(0f,h-5f,w*progressFraction,h.toFloat(),p)
-    }
-
-    private fun drawAnimatedCharacter(c: Canvas, p: Paint, initial: String, color: Int, x: Float, baseY: Float, phase: Float, w: Int, h: Int) {
-        val unit = min(w, h) * .105f
-        val bob = kotlin.math.sin(phase * 2.2f) * unit * .10f
-        val headX = x + kotlin.math.sin(phase * 1.1f) * unit * .12f
-        val headY = baseY - unit * 1.05f + bob
-        p.style = Paint.Style.STROKE; p.strokeWidth = unit * .17f; p.strokeCap = Paint.Cap.ROUND; p.color = color
-        c.drawLine(x, baseY - unit*.42f, x - unit*.48f, baseY + unit*.45f + bob, p)
-        c.drawLine(x, baseY - unit*.42f, x + unit*.48f, baseY + unit*.45f + bob, p)
-        c.drawLine(x, baseY + unit*.35f, x - unit*.30f, baseY + unit*1.08f + bob, p)
-        c.drawLine(x, baseY + unit*.35f, x + unit*.30f, baseY + unit*1.08f + bob, p)
-        p.style = Paint.Style.FILL; p.color = color
-        c.drawRoundRect(x-unit*.40f,baseY-unit*.55f+bob,x+unit*.40f,baseY+unit*.48f+bob,unit*.22f,unit*.22f,p)
-        p.color = Color.rgb(241,218,198); c.drawCircle(headX,headY,unit*.48f,p)
-        p.color = Color.rgb(35,27,39); c.drawCircle(headX-unit*.16f,headY-unit*.04f,unit*.045f,p); c.drawCircle(headX+unit*.16f,headY-unit*.04f,unit*.045f,p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = unit*.035f; p.color = Color.rgb(110,55,65)
-        c.drawArc(headX-unit*.12f,headY+unit*.06f,headX+unit*.12f,headY+unit*.22f,0f,180f,false,p)
-        p.style = Paint.Style.FILL; p.color = Color.WHITE; p.textAlign = Paint.Align.CENTER; p.textSize = unit*.34f
-        c.drawText(initial,headX,headY-unit*.62f,p); p.textAlign = Paint.Align.LEFT
-        p.style = Paint.Style.FILL
     }
 
     private fun drawWrapped(c: Canvas, text: String, x: Float, y: Float, maxWidth: Float, paint: Paint, maxLines: Int) {
@@ -557,6 +720,7 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         }
     }
 
+
     private fun createForegroundInfo(message: String): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL,"Renderização de vídeo",NotificationManager.IMPORTANCE_LOW))
@@ -568,7 +732,14 @@ class VideoRenderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             Notification.Builder(applicationContext).setContentTitle("História para Vídeo Total").setContentText(message)
                 .setSmallIcon(android.R.drawable.presence_video_online).setOngoing(true).build()
         }
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(NOTIFICATION_ID, notification)
+        return when {
+            Build.VERSION.SDK_INT >= 35 -> ForegroundInfo(
+                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            )
+            Build.VERSION.SDK_INT >= 29 -> ForegroundInfo(
+                NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+            else -> ForegroundInfo(NOTIFICATION_ID, notification)
+        }
     }
 }

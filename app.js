@@ -189,8 +189,9 @@ $('charColor').addEventListener('input',()=>{$('avatarPreview').style.background
 $('makeScenes').addEventListener('click',()=>{
   const raw=$('storyText').value.trim();
   if(!raw){alert('Escreva sua história primeiro.');return}
+  if(scenes.length && !confirm('Organizar novamente vai substituir a divisão atual das cenas. O roteiro e os personagens continuarão salvos. Deseja continuar?'))return;
   const parsed=window.HVTStoryParser.parse(raw,characters,nativeVoices);
-  scenes=parsed.scenes; characters=parsed.characters;
+  scenes=parsed.scenes; characters=normalizeCharacterList([...characters,...parsed.characters]);
   sceneIndex=0; renderScenes(); renderCharacters(); updatePreview(); scheduleSave();
   document.querySelector('[data-tab="studio"]').click();
 });
@@ -203,7 +204,7 @@ function renderScenes(){
   const editor=$('sceneEditor');editor.hidden=!scenes.length;
   if(scenes.length){$('editSceneNumber').textContent=`${sceneIndex+1} / ${scenes.length}`;$('editSceneText').value=scenes[sceneIndex]?.text||'';}
 }
-function selectScene(i){if(!scenes.length)return;sceneIndex=Math.max(0,Math.min(i,scenes.length-1));renderScenes();updatePreview();}
+function selectScene(i){if(!scenes.length)return;sceneIndex=Math.max(0,Math.min(i,scenes.length-1));renderScenes();updatePreview();scheduleSave();}
 function rebuildSceneContent(scene,text){
   const oldSpeakerNames=new Set();
   for(const item of scenes){
@@ -288,8 +289,8 @@ function updatePreview(){
   $('sceneCharacter').textContent=c?String(c.name||'?').charAt(0).toUpperCase():'H';
   $('sceneCharacter').style.background=c?c.color:'linear-gradient(145deg,#a18cff,#70d8dc)';
 }
-$('prevScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex-1+scenes.length)%scenes.length;updatePreview()}});
-$('nextScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex+1)%scenes.length;updatePreview()}});
+$('prevScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex-1+scenes.length)%scenes.length;updatePreview();scheduleSave()}});
+$('nextScene').addEventListener('click',()=>{if(scenes.length){sceneIndex=(sceneIndex+1)%scenes.length;updatePreview();scheduleSave()}});
 $('readStory').addEventListener('click',()=>{
   const text=$('storyText').value.trim();if(!text){alert('Escreva uma história primeiro.');return}
   if(!('speechSynthesis' in window)){alert('Este navegador não oferece síntese de voz.');return}
@@ -334,7 +335,7 @@ $('renderVideo').addEventListener('click',async()=>{
   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   recorder.onstop=()=>{
     if(renderFailed){stream.getTracks().forEach(track=>track.stop());return}
-    const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(($('episodeTitle').value.trim()||'meu-episodio').replace(/[^\w\-]+/g,'-'))+'.webm';a.textContent='Baixar vídeo WebM';$('exportResult').innerHTML='<strong>Vídeo renderizado!</strong><br>O arquivo foi criado localmente. Toque no link para salvar.';$('exportResult').appendChild(a);$('exportResult').hidden=false;$('progressText').textContent='Renderização concluída';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';stream.getTracks().forEach(t=>t.stop());renderBusy=false;$('renderVideo').disabled=false;
+    const blob=new Blob(chunks,{type:'video/webm'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(($('episodeTitle').value.trim()||'meu-episodio').replace(/[^\w\-]+/g,'-'))+'.webm';a.textContent='Baixar vídeo WebM';$('exportResult').innerHTML='<strong>Vídeo renderizado!</strong><br>O arquivo foi criado localmente. Toque no link para salvar.';$('exportResult').appendChild(a);$('exportResult').hidden=false;$('progressText').textContent='Renderização concluída';$('progressPercent').textContent='100%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='100%';stream.getTracks().forEach(t=>t.stop());renderBusy=false;$('renderVideo').disabled=false;
   };
   recorder.onerror=()=>{
     renderFailed=true;
@@ -379,10 +380,13 @@ restoreProject();
 
 async function startNativeEpisode(){
   renderBusy=true;$('renderVideo').disabled=true;$('progressArea').hidden=false;$('exportResult').hidden=true;
-  $('progressText').textContent='Enviando episódio ao motor Android…';$('progressPercent').textContent='0%';$('progressBar').style.width='0%';
+  clearTimeout(saveTimer);
+  await saveProject();
+  $('progressText').textContent='Enviando episódio ao motor Android…';$('progressPercent').textContent='0%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='0%';
   try{
     const payload={title:$('episodeTitle').value.trim()||'Meu episódio',scenes,characters,
       secondsPerScene:Number($('sceneSeconds').value),height:Number($('videoQuality').value),
+      visualModelId:$('imageStyle')?.value||'anime_cetus_v2',
       captions:$('burnCaptions').checked};
     const serializedPayload=JSON.stringify(payload);
     const payloadBytes=new TextEncoder().encode(serializedPayload).length;
@@ -395,35 +399,42 @@ async function startNativeEpisode(){
     const poll=()=>{
       let status;
       try{status=JSON.parse(AndroidVideo.getStatus(workId))}catch(e){status={state:'ERROR',error:String(e)}}
-      const pct=Number(status.percent||0);$('progressPercent').textContent=pct+'%';$('progressBar').style.width=pct+'%';
+      const pct=Number(status.percent||0);
+      const indeterminate=status.indeterminate===true;
+      $('progressPercent').textContent=indeterminate?'…':pct+'%';
+      $('progressBar').classList.toggle('indeterminate',indeterminate);
+      $('progressBar').style.width=indeterminate?'36%':pct+'%';
       if(status.message)$('progressText').textContent=status.message;
       if(status.state==='SUCCEEDED'){
-        $('progressText').textContent='MP4 salvo na galeria do Android';$('progressPercent').textContent='100%';$('progressBar').style.width='100%';
+        $('progressText').textContent='MP4 salvo na galeria do Android';$('progressPercent').textContent='100%';$('progressBar').classList.remove('indeterminate');$('progressBar').style.width='100%';
         $('exportResult').innerHTML='<strong>MP4 criado pelo motor nativo Android com vídeo e áudio local.</strong><br>O arquivo está na pasta Filmes/HistoriaParaVideoTotal.';
         const open=document.createElement('button');open.className='btn primary';open.textContent='Abrir vídeo';open.style.marginTop='10px';
         open.onclick=()=>AndroidVideo.openVideo(status.uri);$('exportResult').appendChild(open);$('exportResult').hidden=false;
         renderBusy=false;$('renderVideo').disabled=false;return;
       }
       if(['FAILED','CANCELLED','ERROR','NOT_FOUND'].includes(status.state)){
-        $('progressText').textContent='Falha: '+(status.error||status.state);renderBusy=false;$('renderVideo').disabled=false;return;
+        $('progressBar').classList.remove('indeterminate');
+        const lastStage=status.stage||status.message||'etapa não informada';
+        const detail=status.error||('O Android encerrou a tarefa sem registrar uma exceção. Última etapa: '+lastStage+'. Tentativas: '+(status.runAttemptCount??'não informado')+'. Isso pode indicar encerramento do processo pelo Android por falta de memória ou interrupção do sistema. O código agora registra a etapa e preserva o diagnóstico para a próxima tentativa.');
+        $('progressText').textContent='Falha ('+status.state+'): '+detail;renderBusy=false;$('renderVideo').disabled=false;return;
       }
       window.setTimeout(poll,1200);
     };
     window.setTimeout(poll,700);
   }catch(e){
-    $('progressText').textContent='Erro no motor Android: '+e.message;renderBusy=false;$('renderVideo').disabled=false;
+    $('progressBar').classList.remove('indeterminate');$('progressText').textContent='Erro no motor Android: '+e.message;renderBusy=false;$('renderVideo').disabled=false;
   }
 }
 
 
 /* Integrated model installer: downloads run in Android WorkManager and are stored outside RAM. */
-const HVT_MODEL_IDS=['anime_cetus_v2','realistic_majicmix_v5','dreamcore_dreamlike_v1','audio_kokoro_g5'];
+const HVT_MODEL_IDS=['audio_piper_miro_high','dreamcore_dreamlike_v1','realistic_majicmix_v5','anime_cetus_v2'];
 const modelPollers=new Map();
 function updateModelCard(id,status,installed){
   const state=$('model-state-'+id),install=document.querySelector('[data-model-install="'+id+'"]'),remove=document.querySelector('[data-model-delete="'+id+'"]'),progress=$('model-progress-'+id);
   if(!state||!install||!remove||!progress)return;
   const workState=String(status?.state||''),pct=Math.max(0,Math.min(100,Number(status?.percent)||0));
-  if(installed){state.textContent='Arquivo instalado';install.hidden=true;remove.hidden=false;progress.hidden=true;return;}
+  if(installed){state.textContent='Modelo instalado';install.hidden=true;remove.hidden=false;progress.hidden=true;if(id==='audio_piper_miro_high'&&typeof loadNativeVoices==='function')loadNativeVoices();return;}
   if(['ENQUEUED','RUNNING','BLOCKED'].includes(workState)){
     state.textContent=workState==='RUNNING'?'Baixando…':'Na fila';install.disabled=true;install.textContent='Baixando';remove.hidden=true;progress.hidden=false;
     $('model-message-'+id).textContent=status?.message||'Baixando arquivo…';$('model-percent-'+id).textContent=pct+'%';$('model-bar-'+id).style.width=pct+'%';return;
@@ -457,6 +468,91 @@ function startModelPolling(id){
   };
   modelPollers.set(id,window.setTimeout(poll,700));
 }
+
+/* Primeira configuração: fila persistente, um modelo por vez e somente pela rede Wi-Fi. */
+const HVT_SETUP_QUEUE_KEY='hvt-model-setup-queue-v1';
+let modelSetupRunning=false;
+function readModelSetupQueue(){
+  try{const value=JSON.parse(localStorage.getItem(HVT_SETUP_QUEUE_KEY)||'[]');return Array.isArray(value)?value.filter(id=>HVT_MODEL_IDS.includes(id)):[];}
+  catch(_){return [];}
+}
+function saveModelSetupQueue(queue){
+  try{if(queue.length)localStorage.setItem(HVT_SETUP_QUEUE_KEY,JSON.stringify(queue));else localStorage.removeItem(HVT_SETUP_QUEUE_KEY);}catch(_){}
+}
+function waitForModelInstall(id){
+  return new Promise((resolve,reject)=>{
+    const poll=()=>{
+      let status={};try{status=JSON.parse(AndroidVideo.getModelStatus(id)||'{}')}catch(e){reject(new Error('Não foi possível consultar o download de '+id));return;}
+      const installed=getInstalledModelMap()[id]===true;
+      updateModelCard(id,status,installed);
+      if(installed||status.state==='SUCCEEDED'){resolve();return;}
+      if(['FAILED','CANCELLED','ERROR'].includes(status.state)){
+        reject(new Error(status.error||'Falha ao instalar '+id));return;
+      }
+      window.setTimeout(poll,1400);
+    };
+    poll();
+  });
+}
+async function runModelSetup(initialQueue){
+  if(modelSetupRunning||!window.AndroidVideo||typeof AndroidVideo.startModelDownload!=='function')return;
+  let queue=Array.isArray(initialQueue)?initialQueue.slice():readModelSetupQueue();
+  queue=queue.filter(id=>HVT_MODEL_IDS.includes(id));
+  if(!queue.length)return;
+  modelSetupRunning=true;saveModelSetupQueue(queue);
+  const button=$('setupModels'),status=$('modelSetupStatus');
+  if(button){button.disabled=true;button.textContent='Instalando modelos…';}
+  try{
+    while(queue.length){
+      const id=queue[0];
+      if(getInstalledModelMap()[id]!==true){
+        let current={};try{current=JSON.parse(AndroidVideo.getModelStatus(id)||'{}')}catch(_){}
+        if(!['ENQUEUED','RUNNING','BLOCKED'].includes(current.state)){
+          const started=JSON.parse(AndroidVideo.startModelDownload(id)||'{}');
+          if(!started.ok)throw new Error(started.error||'Não foi possível iniciar '+id);
+        }
+        if(status)status.textContent='Instalando '+id+' · um arquivo por vez';
+        await waitForModelInstall(id);
+      }
+      queue.shift();saveModelSetupQueue(queue);
+    }
+    if(status)status.textContent='Modelos baixados e instalados.';
+    if(button){button.textContent='Modelos instalados';}
+  }catch(error){
+    if(status)status.textContent='Instalação pausada: '+(error.message||'verifique o espaço livre e a conexão Wi-Fi');
+    if(button){button.disabled=false;button.textContent='Retomar instalação dos modelos';}
+    alert('A instalação foi pausada. '+(error.message||'Verifique o espaço livre e a conexão Wi-Fi.')+' Seus projetos salvos não foram alterados.');
+  }finally{
+    modelSetupRunning=false;
+    if(button&&button.textContent==='Instalando modelos…'){button.disabled=false;button.textContent='Baixar e instalar modelos automaticamente';}
+  }
+}
+$('setupModels')?.addEventListener('click',()=>{
+  const existing=readModelSetupQueue();
+  const queue=existing.length?existing:HVT_MODEL_IDS.filter(id=>getInstalledModelMap()[id]!==true);
+  if(!queue.length){$('modelSetupStatus').textContent='Todos os modelos listados já estão instalados.';return;}
+  if(!confirm('O aplicativo vai baixar os modelos de imagem e o Piper Miro High, um de cada vez, usando somente Wi-Fi. Os modelos visuais ocupam vários GB. Se faltar espaço, a fila será pausada sem apagar suas histórias ou personagens. Deseja continuar?'))return;
+  runModelSetup(queue);
+});
+function resumeModelSetup(){
+  const queue=readModelSetupQueue();
+  if(queue.length&&window.AndroidVideo&&typeof AndroidVideo.startModelDownload==='function')runModelSetup(queue);
+}
+function offerInitialModelSetup(){
+  if(!window.AndroidVideo||typeof AndroidVideo.getInstalledModels!=='function')return;
+  try{
+    if(localStorage.getItem('hvt-model-setup-prompted-v1')==='1')return;
+    localStorage.setItem('hvt-model-setup-prompted-v1','1');
+  }catch(_){return;}
+  const installed=getInstalledModelMap();
+  if(HVT_MODEL_IDS.every(id=>installed[id]===true))return;
+  window.setTimeout(()=>{
+    if(confirm('Bem-vindo ao História para Vídeo Total. Deseja baixar automaticamente os modelos de imagem e o Piper Miro High? O download usa somente Wi-Fi, ocupa vários GB e pode ser retomado depois. Se faltar espaço, nada será apagado dos seus projetos.')){
+      runModelSetup(HVT_MODEL_IDS.filter(id=>getInstalledModelMap()[id]!==true));
+    }
+  },1200);
+}
+
 document.querySelectorAll('[data-model-install]').forEach(button=>button.addEventListener('click',()=>{
   const id=button.dataset.modelInstall;
   if(!window.AndroidVideo||typeof AndroidVideo.startModelDownload!=='function'){alert('A instalação de modelos está disponível na versão APK Android.');return;}
@@ -472,3 +568,5 @@ document.querySelectorAll('[data-model-delete]').forEach(button=>button.addEvent
 }));
 document.querySelector('[data-tab="models"]')?.addEventListener('click',refreshModelManager);
 refreshModelManager();
+resumeModelSetup();
+offerInitialModelSetup();
