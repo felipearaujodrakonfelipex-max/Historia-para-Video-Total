@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -14,6 +15,7 @@ std::mutex g_mutex;
 sd_ctx_t* g_context = nullptr;
 std::string g_model_path;
 JavaVM* g_vm = nullptr;
+std::atomic<int64_t> g_last_log_ms{0};
 
 struct ProgressBridge {
     JavaVM* vm;
@@ -47,6 +49,14 @@ void native_log(enum sd_log_level_t level, const char* text, void* userdata) {
     if (!userdata || !text || level < SD_LOG_DEBUG) return;
     auto* bridge = static_cast<ProgressBridge*>(userdata);
     if (!bridge->engine_class || !bridge->method) return;
+
+    // Forward a throttled stream of real native loader messages to the UI.
+    // INFO/WARN/ERROR are never throttled, so failures remain visible.
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto previous_ms = g_last_log_ms.load(std::memory_order_relaxed);
+    if (level < SD_LOG_WARN && now_ms - previous_ms < 750) return;
+    g_last_log_ms.store(now_ms, std::memory_order_relaxed);
 
     bool attached = false;
     JNIEnv* env = callback_env(bridge->vm, attached);
@@ -119,7 +129,13 @@ bool ensure_context(const std::string& model_path, std::string& error) {
     }
     sd_status_t status = sd_opt_set_string(options, "model_path", model_path.c_str());
     if (status == SD_STATUS_OK) status = sd_opt_set_int(options, "n_threads", 6);
+    // Keep the existing FP16 checkpoint, but stream parameter residency from the
+    // memory-mapped file instead of pinning the full multi-GB model in Android RAM.
+    // Disabling prefetch avoids a second burst of weight buffers on 8 GB devices.
+    if (status == SD_STATUS_OK) status = sd_opt_set_string(options, "backend", "cpu");
+    if (status == SD_STATUS_OK) status = sd_opt_set_string(options, "params_backend", "disk");
     if (status == SD_STATUS_OK) status = sd_opt_set_bool(options, "enable_mmap", true);
+    if (status == SD_STATUS_OK) status = sd_opt_set_bool(options, "disable_prefetch", true);
     if (status == SD_STATUS_OK) status = sd_ctx_create(options, &g_context);
     sd_opt_free(options);
     if (status != SD_STATUS_OK || !g_context) {
@@ -186,9 +202,8 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     if (g_vm) sd_set_log_callback(native_log, &load_bridge, false);
 
     const bool context_ready = ensure_context(model_path, error);
-    // The API drains in-flight callbacks before returning from this clear operation.
-    if (g_vm) sd_set_log_callback(nullptr, nullptr, false);
     if (!context_ready) {
+        if (g_vm) sd_set_log_callback(nullptr, nullptr, true);
         throw_java(env, error);
         return nullptr;
     }
@@ -196,6 +211,7 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     sd_img_gen_opt_t* image_options = sd_img_gen_opt_create();
     sd_result_t* result = nullptr;
     if (!image_options) {
+        if (g_vm) sd_set_log_callback(nullptr, nullptr, true);
         throw_java(env, "Não foi possível criar a solicitação de geração.");
         return nullptr;
     }
@@ -214,7 +230,16 @@ Java_org_historiavideototal_ImageGenerationEngine_nativeGenerate(
     if (status == SD_STATUS_OK) {
         status = sd_ctx_set_progress_callback(g_context, native_progress, &bridge, &progress_options);
     }
-    if (status == SD_STATUS_OK) status = sd_generate_image(g_context, image_options, &result);
+    if (status == SD_STATUS_OK) {
+        // In this stable-diffusion.cpp revision, model components are loaded lazily
+        // by the first generation call, not by sd_ctx_create(). Keep the log bridge
+        // active through inference so slow FP16 weight loading reports real events.
+        if (g_vm) sd_set_log_callback(native_log, &load_bridge, true);
+        status = sd_generate_image(g_context, image_options, &result);
+        if (g_vm) sd_set_log_callback(nullptr, nullptr, true);
+    } else if (g_vm) {
+        sd_set_log_callback(nullptr, nullptr, true);
+    }
     sd_ctx_set_progress_callback(g_context, nullptr, nullptr, nullptr);
     sd_opt_free(image_options);
 
